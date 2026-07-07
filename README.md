@@ -43,7 +43,9 @@ pprint(result)
 ## FAQ
 
 ### Why did you create this?
-Originally, I built the dual-engine sandbox for 
+Originally, I built the dual-engine sandbox [for fine-tuning large language models](https://github.com/rparkr/lfm-coder) using Reinforcement Learning from Verifiable Rewards (RLVR) with Group Relative Policy Optimization (GRPO). The sandbox provided an environment to safely execute model-generated code and generate rewards for training the model.
+
+I then expanded the sandbox capabilities for use in the [`my-ai`](https://github.com/rparkr/my-ai) coding agent harness I am building.
 
 ### Where does the name _backyard_ come from?
 The term "sandbox" refers to a controlled environment where untrusted code can be run safely.
