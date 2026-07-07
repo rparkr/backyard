@@ -1,0 +1,68 @@
+[project]
+name = "backyard"
+version = "0.1.0"
+description = "Fast Python sandboxes for AI agents."
+readme = "README.md"
+authors = [{ name = "Ryan Parker" }]
+requires-python = ">=3.13"
+dependencies = [
+    # Minimal Python interpreter for sandboxes, written in Rust
+    "pydantic-monty>=0.0.18",
+]
+
+[project.urls]
+Homepage = "https://github.com/rparkr/backyard"
+Repository = "https://github.com/rparkr/backyard"
+
+[dependency-groups]
+dev = [
+    # pytest runs the unit test suite
+    "pytest>=9.0.2",
+    # pytest-cov provides a report showing which functions lack unit tests
+    "pytest-cov>=7.1.0",
+    # ruff handles linting and formatting
+    "ruff>=0.15.5",
+    # textual-dev provides development tools for the Textual CLI
+    "textual-dev>=1.8.0",
+    # ty provides type checking
+    "ty>=0.0.30",
+]
+
+[project.scripts]
+sandbox = "backyard.cli.__main__:app"
+
+[project.optional-dependencies]
+cli = [
+    # textual is the application framework used to build the CLI
+    "textual>=8.2.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.27,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+source-include = [
+    "src/backyard/sandbox/Dockerfile",
+    "src/backyard/sandbox/module_mapping.json",
+]
+
+[tool.pytest.ini_options]
+addopts = "--cov=src --cov-report=term-missing"
+
+[tool.coverage.run]
+source = ["src"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise NotImplementedError",
+    "if __name__ == '__main__':",
+]
+
+[tool.ruff.format]
+# "preview" enables formatting for Markdown files
+preview = true
+docstring-code-format = true
+docstring-code-line-length = 72

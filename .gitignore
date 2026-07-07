@@ -1,0 +1,18 @@
+# Byte-compiled / cache
+__pycache__
+
+# Virtual environment
+.venv
+
+# Environment variables
+.env
+
+# Testing
+.coverage
+.pytest_cache
+
+# Logs
+logs/
+
+# VS Code configuration
+.vscode
