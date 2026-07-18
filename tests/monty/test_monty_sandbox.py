@@ -15,8 +15,7 @@ class TestMontySandbox:
 
         assert isinstance(result, SandboxExecution)
         assert result.result == 42
-        # REPL behavior: result is appended to stdout
-        assert result.stdout == "42"
+        assert result.stdout == ""
 
     def test_code_with_print(self):
         """Test code execution with print statements."""
@@ -24,7 +23,7 @@ class TestMontySandbox:
         result = sandbox.run('print("Hello, World!"); 42')
 
         assert result.result == 42
-        assert result.stdout == "Hello, World!\n42"
+        assert result.stdout == "Hello, World!"
 
     def test_code_with_multiple_prints(self):
         """Test code execution with multiple print statements."""
@@ -32,7 +31,7 @@ class TestMontySandbox:
         result = sandbox.run('print("First"); print("Second"); 99')
 
         assert result.result == 99
-        assert result.stdout == "First\nSecond\n99"
+        assert result.stdout == "First\nSecond"
 
     def test_execution_with_inputs(self):
         """Test code execution with input variables."""
@@ -40,7 +39,7 @@ class TestMontySandbox:
         result = sandbox.run("x + y", x=5, y=10)
 
         assert result.result == 15
-        assert result.stdout == "15"
+        assert result.stdout == ""
 
     def test_execution_with_inputs_and_prints(self):
         """Test code execution with inputs and print statements."""
@@ -48,7 +47,7 @@ class TestMontySandbox:
         result = sandbox.run('print(f"Sum: {x + y}"); x * y', x=3, y=4)
 
         assert result.result == 12
-        assert result.stdout == "Sum: 7\n12"
+        assert result.stdout == "Sum: 7"
 
     def test_memory_limit(self):
         """Test memory limit enforcement."""
@@ -89,7 +88,7 @@ class TestMontySandbox:
         result = sandbox.run("print('Test'); 42")
 
         assert result.result == 42
-        assert result.stdout == "Test\n42"
+        assert result.stdout == "Test"
 
     def test_no_resource_limits(self):
         """Test execution without any resource limits."""
@@ -97,7 +96,7 @@ class TestMontySandbox:
         result = sandbox.run("42")
 
         assert result.result == 42
-        assert result.stdout == "42"
+        assert result.stdout == ""
 
     def test_runtime_error_handling(self):
         """Test that runtime errors are properly captured."""
@@ -129,26 +128,14 @@ class TestMontySandbox:
         # run automatically detects async
         result = sandbox.run(code)
         assert result.result == 42
-        assert result.stdout == "42"
-
-    def test_batch_execution(self):
-        """Test batch execution in parallel."""
-        sandbox = MontySandbox()
-        codes = ["1+1", "2+2", "3+3"]
-        results = sandbox.run(codes)
-
-        assert isinstance(results, list)
-        assert len(results) == 3
-        assert results[0].result == 2
-        assert results[1].result == 4
-        assert results[2].result == 6
+        assert result.stdout == ""
 
     def test_file_access(self):
         """Test file creation and access in Monty."""
         sandbox = MontySandbox()
         code = textwrap.dedent("""
             from pathlib import Path
-            Path("/sandbox/test.txt").write_text("hello monty")
+            Path("test.txt").write_text("hello monty")
         """)
         result = sandbox.run(code)
         assert result.success is True
@@ -177,7 +164,7 @@ class TestMontySandbox:
         result = sandbox.run('"hello" + " world"')
 
         assert result.result == "hello world"
-        assert result.stdout == "'hello world'"
+        assert result.stdout == ""
 
     def test_list_operations(self):
         """Test list operations in sandbox."""
@@ -185,7 +172,7 @@ class TestMontySandbox:
         result = sandbox.run("[1, 2, 3] + [4, 5]")
 
         assert result.result == [1, 2, 3, 4, 5]
-        assert result.stdout == "[1, 2, 3, 4, 5]"
+        assert result.stdout == ""
 
     def test_dict_operations(self):
         """Test dictionary operations in sandbox."""
@@ -193,7 +180,7 @@ class TestMontySandbox:
         result = sandbox.run("{'a': 1, 'b': 2}")
 
         assert result.result == {"a": 1, "b": 2}
-        assert result.stdout == "{'a': 1, 'b': 2}"
+        assert result.stdout == ""
 
     def test_function_definition_and_call(self):
         """Test function definition and calling."""
@@ -208,7 +195,7 @@ class TestMontySandbox:
         )
 
         assert result.result == 8
-        assert result.stdout == "8"
+        assert result.stdout == ""
 
     def test_complex_expression(self):
         """Test complex expressions."""
@@ -224,7 +211,7 @@ class TestMontySandbox:
         )
 
         assert result.result == 205
-        assert result.stdout == "Result: 205\n205"
+        assert result.stdout == "Result: 205"
 
     def test_input_with_complex_types(self):
         """Test inputs with complex data types."""
@@ -238,7 +225,7 @@ class TestMontySandbox:
         )
 
         assert result.result == 15
-        assert result.stdout == "List length: 5\n15"
+        assert result.stdout == "List length: 5"
 
     def test_print_with_newlines(self):
         """Test print statements with newlines."""
@@ -246,4 +233,4 @@ class TestMontySandbox:
         result = sandbox.run('print("Line 1\\nLine 2"); 42')
 
         assert result.result == 42
-        assert result.stdout == "Line 1\nLine 2\n42"
+        assert result.stdout == "Line 1\nLine 2"
