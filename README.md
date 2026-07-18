@@ -40,6 +40,58 @@ result = sandbox.run(code)
 pprint(result)
 ```
 
+## Security
+
+### gVisor (runsc) sandboxing
+
+For maximum isolation when running untrusted code, `backyard` automatically detects and uses **gVisor** (`runsc`) as the container runtime if it is registered with your container engine. gVisor provides an additional kernel-level security boundary between the sandboxed code and the host system.
+
+If gVisor is not detected, `backyard` falls back to the default `runc` runtime and logs a warning.
+
+#### Installing gVisor
+
+1. Install the `runsc` binary:
+
+   ```shell
+   # Ubuntu / Debian
+   sudo apt-get install runsc
+
+   # Or download the latest release
+   wget https://storage.googleapis.com/gvisor/releases/release/latest/runsc
+   sudo mv runsc /usr/local/bin/runsc
+   sudo chmod +x /usr/local/bin/runsc
+   ```
+
+2. Register `runsc` with your container engine by editing the daemon configuration:
+
+   **Docker** — add to `/etc/docker/daemon.json`:
+   ```json
+   {
+       "runtimes": {
+           "runsc": {
+               "path": "/usr/local/bin/runsc"
+           }
+       }
+   }
+   ```
+
+   **Podman** — add to `~/.config/containers/containers.conf` or `/etc/containers/containers.conf`:
+   ```ini
+   [engine.runtimes]
+   runsc = ["/usr/local/bin/runsc"]
+   ```
+
+3. Restart the container engine:
+   ```shell
+   # Docker
+   sudo systemctl restart docker
+
+   # Podman (no daemon, but verify the config is picked up)
+   podman info --format '{{json .Host.OCIRuntimes}}'
+   ```
+
+Once configured, `backyard` will automatically detect and use gVisor for all container sandboxes, providing an additional kernel-level security boundary.
+
 ## FAQ
 
 ### Why did you create this?

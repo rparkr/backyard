@@ -1,6 +1,6 @@
 [project]
 name = "backyard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Fast Python sandboxes for AI agents."
 readme = "README.md"
 authors = [{ name = "Ryan Parker" }]
@@ -18,24 +18,29 @@ Repository = "https://github.com/rparkr/backyard"
 dev = [
     # pytest runs the unit test suite
     "pytest>=9.0.2",
+    # pytest-asyncio provides support for testing async code
+    "pytest-asyncio>=1.4.0",
     # pytest-cov provides a report showing which functions lack unit tests
     "pytest-cov>=7.1.0",
     # ruff handles linting and formatting
     "ruff>=0.15.5",
-    # textual-dev provides development tools for the Textual CLI
+    # textual-dev provides development tools for the Textual TUI
     "textual-dev>=1.8.0",
     # ty provides type checking
     "ty>=0.0.30",
+    # zensical builds the documentation site
+    "zensical>=0.0.50",
+]
+
+[project.optional-dependencies]
+tui = [
+    # textual is the application framework used to build the TUI
+    "textual[syntax]>=8.2.8",
 ]
 
 [project.scripts]
-sandbox = "backyard.cli.__main__:app"
+backyard = "backyard.tui.__main__:app.run"
 
-[project.optional-dependencies]
-cli = [
-    # textual is the application framework used to build the CLI
-    "textual>=8.2.8",
-]
 
 [build-system]
 requires = ["uv_build>=0.11.27,<0.12.0"]
@@ -43,15 +48,20 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 source-include = [
-    "src/backyard/sandbox/Dockerfile",
-    "src/backyard/sandbox/module_mapping.json",
+    "src/backyard/container/Dockerfile",
+    "src/backyard/utils/module_mapping.json",
 ]
 
 [tool.pytest.ini_options]
-addopts = "--cov=src --cov-report=term-missing"
+addopts = ""
+asyncio_mode = "auto"
 
 [tool.coverage.run]
 source = ["src"]
+omit = [
+    "tests/*",
+    "*__init__.py",
+]
 
 [tool.coverage.report]
 exclude_lines = [
@@ -62,7 +72,7 @@ exclude_lines = [
 ]
 
 [tool.ruff.format]
-# "preview" enables formatting for Markdown files
-preview = true
+# "preview" enables Python formatting within Markdown files
+preview = false
 docstring-code-format = true
 docstring-code-line-length = 72

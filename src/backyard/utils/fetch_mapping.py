@@ -7,7 +7,7 @@ the mapping. See https://github.com/marimo-team/marimo/blob/main/marimo/_runtime
 Usage:
     $ python -m backyard.utils.fetch_mapping
 
-This function runs automatically when the Docker sandbox is used and the cached
+This function runs automatically when the container sandbox is used and the cached
 mapping is more than 1 week old.
 """
 
@@ -24,23 +24,32 @@ logger = get_logger(__name__)
 URL = "https://raw.githubusercontent.com/marimo-team/marimo/refs/heads/main/marimo/_runtime/packages/module_name_to_pypi_name.py"
 # Use importlib.resources.files to access the mapping file, which works even when
 # this package is installed (i.e., it is more robust than pathlib.Path).
-mapping_file = files("backyard").joinpath("module_mapping.json")
+mapping_file = files("backyard.utils").joinpath("module_mapping.json")
 
 
-def fetch_mapping(return_dict: bool = False) -> dict[str, str] | None:
+def fetch_mapping(return_mapping: bool = False) -> dict[str, str] | None:
     """Fetch the mapping of module import names to PyPI package names.
 
+    Downloads the mapping script from marimo's GitHub repository, executes it
+    inside a sandbox to generate the module-to-PyPI name mapping, and saves
+    the result to `module_mapping.json`.
+
     Args:
-        return_dict: Whether to return the mapping as a dict.
+        return_mapping: If True, return the mapping dict to the caller.
 
     Returns:
-        dict: The mapping of module import names to PyPI package names.
+        The mapping of module import names to PyPI package names, or None
+        if `return_mapping` is False or the fetch failed.
+
+    Raises:
+        URLError: If the mapping script cannot be downloaded.
     """
     # Lazy-load to avoid circular import
     from backyard import Sandbox
 
     logger.info(
-        "Updating mapping of module import names to PyPI package names", source=URL
+        "Updating mapping of module import names to PyPI package names",
+        extra={"source": URL},
     )
     try:
         with urllib.request.urlopen(URL) as response:
@@ -80,7 +89,7 @@ def fetch_mapping(return_dict: bool = False) -> dict[str, str] | None:
 
     logger.info(f"Successfully saved mapping to {mapping_file}")
 
-    if return_dict:
+    if return_mapping:
         return mapping
     return None
 

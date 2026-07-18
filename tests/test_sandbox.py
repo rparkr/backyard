@@ -1,130 +1,149 @@
 """Unit tests for the Sandbox class (unified interface)."""
 
 import textwrap
+import pytest
 
-from backyard import Sandbox, SandboxExecution, SandboxType
+from backyard import Sandbox, SandboxExecution, SandboxType, SandboxNotSupportedError
+
+
+@pytest.fixture(scope="module")
+def sandbox():
+    sb = Sandbox()
+    yield sb
+    sb.close()
+
+
+@pytest.fixture(autouse=True)
+def _reset_before_each(sandbox: Sandbox):
+    sandbox.reset_session()
+    yield
 
 
 class TestSandbox:
     """Test cases for the unified Sandbox class with fallback logic."""
 
-    def test_sandbox_monty_auto(self):
+    def test_sandbox_monty_auto(self, sandbox):
         """Test that simple code runs in Monty by default."""
-        sandbox = Sandbox()
         code = "print('Hello from Monty')\n1 + 2"
         result = sandbox.run(code)
 
         assert isinstance(result, SandboxExecution)
-        assert result.sandbox_type == SandboxType.MONTY
-        # Monty now appends repr(result) to stdout
-        assert "Hello from Monty\n3" in result.stdout
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
+        assert "Hello from Monty" in result.stdout
         assert result.success is True
 
-    def test_sandbox_fallback_to_docker_classes(self):
-        """Test fallback to Docker for classes (unsupported by Monty)."""
+    def test_sandbox_stateful_execution(self, sandbox):
+        """Test state preservation between sequential runs."""
+        res1 = sandbox.run("x = 42")
+        assert res1.success is True
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
+
+        res2 = sandbox.run("print(x + 8)")
+        assert res2.success is True
+        assert "50" in res2.stdout
+
+    def test_sandbox_multi_turn_variables(self, sandbox):
+        """Test that variables persist across multiple executions."""
+        sandbox.run("x = 10")
+        sandbox.run("y = 20")
+        res = sandbox.run("x + y")
+        assert res.success is True
+        assert res.result == 30
+
+    def test_sandbox_fallback_to_container_classes(self):
+        """Test fallback to container-backed sandbox for classes (unsupported by Monty)."""
         sandbox = Sandbox()
-        code = textwrap.dedent("""
-            class MyClass:
-                def greet(self):
-                    return "Hello from Docker"
+        try:
+            code = textwrap.dedent("""
+                class MyClass:
+                    def greet(self):
+                        return "Hello from the container sandbox!"
 
-            obj = MyClass()
-            print(obj.greet())
-        """)
-        result = sandbox.run(code)
+                obj = MyClass()
+                print(obj.greet())
+            """)
+            result = sandbox.run(code)
 
-        assert isinstance(result, SandboxExecution)
-        assert result.sandbox_type == SandboxType.DOCKER
-        assert "Hello from Docker" in result.stdout
-        assert result.success is True
+            assert isinstance(result, SandboxExecution)
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+            assert "Hello from the container sandbox!" in result.stdout
+            assert result.success is True
+        finally:
+            sandbox.close()
 
-    def test_sandbox_fallback_to_docker_dependencies(self):
-        """Test fallback to Docker for external dependencies."""
-        # Enable network so uv can fetch dependencies if needed
-        sandbox = Sandbox(disable_network=False)
-        code = textwrap.dedent("""
-            import json
-            import datetime
-            # This should still be Monty compatible
-            print("json and datetime are fine")
-        """)
-        result = sandbox.run(code)
-        assert result.sandbox_type == SandboxType.MONTY
+    def test_sandbox_fallback_to_container_dependencies(self):
+        """Test fallback to container-backed sandbox for external dependencies."""
+        sandbox = Sandbox(enable_network=True)
+        try:
+            code = textwrap.dedent("""
+                import json
+                import datetime
+                print("json and datetime are fine")
+            """)
+            sandbox.run(code)
+            assert sandbox.active_sandbox_type == SandboxType.MONTY
 
-        code_with_dep = textwrap.dedent("""
-            import numpy 
-            print("numpy imported")
-        """)
-        # numpy is not in Monty's allowed modules
-        result_dep = sandbox.run(code_with_dep)
-        assert result_dep.sandbox_type == SandboxType.DOCKER
+            code_with_dep = textwrap.dedent("""
+                import numpy
+                print("numpy imported")
+            """)
+            sandbox.run(code_with_dep)
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+        finally:
+            sandbox.close()
 
-    def test_sandbox_batch(self):
-        """Test batch execution with mixed compatibility."""
+    def test_sandbox_stateful_upgrade_replay(self):
+        """Test that upgrading to a container-backed sandbox replays history to restore state."""
         sandbox = Sandbox()
-        code_list = [
-            "print('Task 1 - Monty')",
-            "class A: pass\nprint('Task 2 - Docker')",
-        ]
-        results = sandbox.run(code_list)
+        try:
+            sandbox.run("y = 100")
+            assert sandbox.active_sandbox_type == SandboxType.MONTY
 
-        assert isinstance(results, list)
-        assert len(results) == 2
+            res2 = sandbox.run("class Foo: pass\nprint(y + 20)")
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+            assert "120" in res2.stdout
+        finally:
+            sandbox.close()
 
-        # Should be Monty
-        assert results[0].sandbox_type == SandboxType.MONTY
-        assert "Task 1 - Monty" in results[0].stdout
-        assert results[0].result is None
-
-        # Should be Docker
-        assert results[1].sandbox_type == SandboxType.DOCKER
-        assert "Task 2 - Docker" in results[1].stdout
-        assert results[1].result is None
-
-    def test_explicit_sandbox_type(self):
-        """Test that explicit sandbox_type override works."""
-        sandbox = Sandbox()
-        code = "1 + 1"
-
-        # Force Docker even if Monty compatible
-        result = sandbox.run(code, sandbox_type=SandboxType.DOCKER)
-        assert result.sandbox_type == SandboxType.DOCKER
-
-        # Force Monty
-        result_monty = sandbox.run(code, sandbox_type=SandboxType.MONTY)
-        assert result_monty.sandbox_type == SandboxType.MONTY
-        assert result_monty.result == 2
-        assert result_monty.stdout == "2"
+    def test_require_container_constructor(self):
+        """Test that require_container=True starts in container immediately."""
+        sandbox = Sandbox(require_container=True)
+        try:
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+            assert sandbox.monty is None
+            result = sandbox.run("1 + 1")
+            assert result.success is True
+            assert result.result == 2
+        finally:
+            sandbox.close()
 
     def test_resource_override(self):
         """Test override of resource limits in run()."""
         sandbox = Sandbox(max_duration_sec=30)
-        code = "import time; time.sleep(2)"
+        try:
+            code = "sum(range(50_000_000))"
+            result = sandbox.run(code, max_duration_sec=0.1)
+            assert result.timed_out is True
+            assert result.exit_code == 124
+        finally:
+            sandbox.close()
 
-        # Override with very short timeout
-        result = sandbox.run(code, max_duration_sec=0.1)
-        assert result.timed_out is True
-        assert result.exit_code == 124
-
-    def test_overflow_prevention(self):
-        """Test that the Sandbox prevents the 65536 column overflow in Monty by falling back to Docker."""
-        sandbox = Sandbox()
-        # Line length > 65536
+    def test_overflow_prevention(self, sandbox):
+        """Test that the Sandbox prevents the 65536 column overflow in Monty by falling back to Container."""
         long_str = "a" * 70000
         code = f's = "{long_str}"\nprint(len(s))'
 
         result = sandbox.run(code)
         assert result.success is True
         assert result.stdout == "70000"
-        assert result.sandbox_type == SandboxType.DOCKER
+        assert sandbox.active_sandbox_type == SandboxType.CONTAINER
 
-    def test_external_functions_docker_fallback(self):
-        """Test that external_functions work when code falls back to Docker."""
+    def test_external_functions_container_fallback(self):
+        """Test that external_functions work when code falls back to Container."""
 
         def my_helper(x: int) -> int:
-            return x * 3
+            return x * 2
 
-        # Class code falls back to Docker, but external_functions should still work
         code = textwrap.dedent("""
             class Calculator:
                 def __init__(self):
@@ -134,48 +153,197 @@ class TestSandbox:
                     return my_helper(x)
 
             calc = Calculator()
-            print(calc.compute(7))
+            print(calc.compute(6))
         """)
         sandbox = Sandbox()
-        result = sandbox.run(code, external_functions={"my_helper": my_helper})
+        try:
+            result = sandbox.run(code, external_functions={"my_helper": my_helper})
 
-        assert result.success is True
-        assert "21" in result.stdout
-        # Should have fallen back to Docker due to class usage
-        assert result.sandbox_type == SandboxType.DOCKER
+            assert result.success is True
+            assert "12" in result.stdout
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+        finally:
+            sandbox.close()
 
-    def test_external_functions_monty(self):
+    def test_external_functions_monty(self, sandbox):
         """Test that external_functions work in Monty when code is Monty-compatible."""
 
         def double(x: int) -> int:
             return x * 2
 
-        # Simple code that runs in Monty
         code = "print(double(10))"
-        sandbox = Sandbox()
         result = sandbox.run(code, external_functions={"double": double})
 
         assert result.success is True
         assert "20" in result.stdout
-        assert result.sandbox_type == SandboxType.MONTY
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
 
-    def test_external_functions_batch_docker(self):
-        """Test external_functions in batch execution that falls back to Docker."""
+    def test_file_change_tracking(self, tmp_path):
+        """Test that file changes are tracked and reported in SandboxExecution."""
+        sandbox = Sandbox(
+            require_container=True,
+            workspace=[tmp_path],
+            track_file_changes=True,
+        )
+        try:
+            res = sandbox.run(
+                "with open('test_file.txt', 'w') as f: f.write('hello')",
+            )
+            assert res.success is True
+            assert res.file_changes is not None
+            assert len(res.file_changes.added) == 1
+            assert res.file_changes.added[0].name == "test_file.txt"
+        finally:
+            sandbox.close()
 
-        def transform(x: int) -> int:
-            return x + 100
+    def test_allow_upgrade_false_raises_error(self):
+        """Test that allow_upgrade_to_container=False raises SandboxNotSupportedError for incompatible code."""
+        sandbox = Sandbox(allow_upgrade_to_container=False)
+        try:
+            code = "class Foo: pass"
+            with pytest.raises(SandboxNotSupportedError):
+                sandbox.run(code)
+        finally:
+            sandbox.close()
 
-        code_list = [
-            "print(transform(1))",
-            "class Foo: pass\nprint(transform(2))",  # Second one uses class, falls to Docker
-        ]
+    def test_allow_upgrade_false_monty_compatible_ok(self, sandbox):
+        """Test that Monty-compatible code works even with allow_upgrade_to_container=False."""
+        sandbox2 = Sandbox(allow_upgrade_to_container=False)
+        try:
+            result = sandbox2.run("1 + 2")
+            assert result.success is True
+            assert result.result == 3
+        finally:
+            sandbox2.close()
+
+    def test_clear_resets_state(self, sandbox):
+        """Test that clear() resets history and active type."""
+        sandbox.run("x = 42")
+        assert len(sandbox.history) == 1
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
+
+        sandbox.clear()
+        assert len(sandbox.history) == 0
+        assert sandbox.active_sandbox_type is None
+
+        result = sandbox.run("x = 99")
+        assert result.success is True
+
+    def test_reset_session_preserves_container(self, sandbox):
+        """Test that reset_session() clears state but keeps history/type manageable."""
+        sandbox.run("x = 1")
+        sandbox.run("y = 2")
+        assert len(sandbox.history) == 2
+
+        sandbox.reset_session()
+        assert len(sandbox.history) == 0
+        assert sandbox.active_sandbox_type is None
+
+    def test_history_is_list_of_sandbox_execution(self, sandbox):
+        """Test that history contains SandboxExecution objects."""
+        sandbox.run("a = 1")
+        sandbox.run("b = 2")
+        sandbox.run("a + b")
+        assert len(sandbox.history) == 3
+        for entry in sandbox.history:
+            assert isinstance(entry, SandboxExecution)
+
+    def test_context_manager(self):
+        """Test that Sandbox works as a context manager."""
+        with Sandbox() as sb:
+            result = sb.run("print('hello')")
+            assert result.success is True
+
+    def test_sandbox_repr(self, sandbox):
+        """Test that __repr__ works without error."""
+        r = repr(sandbox)
+        assert "Sandbox(" in r
+        assert "max_duration_sec" in r
+
+    def test_run_async_monty(self, sandbox):
+        """Test async execution with Monty-compatible code."""
+        import asyncio
+
+        async def run():
+            res = await sandbox.run_async("print('async hello')\n42")
+            return res
+
+        result = asyncio.run(run())
+        assert result.success is True
+        assert "async hello" in result.stdout
+        assert result.result == 42
+
+    def test_run_async_upgrade_to_container(self):
+        """Test async execution upgrades to container when needed."""
+        import asyncio
+
         sandbox = Sandbox()
-        results = sandbox.run(code_list, external_functions={"transform": transform})
+        try:
 
-        assert len(results) == 2
-        # First should be Monty
-        assert results[0].sandbox_type == SandboxType.MONTY
-        assert "101" in results[0].stdout
-        # Second should be Docker (due to class)
-        assert results[1].sandbox_type == SandboxType.DOCKER
-        assert "102" in results[1].stdout
+            async def run():
+                res1 = await sandbox.run_async("print('monty execution')")
+                res2 = await sandbox.run_async(
+                    "class A: pass\nprint('container execution')"
+                )
+                return res1, res2
+
+            r1, r2 = asyncio.run(run())
+            assert r1.success is True
+            assert r2.success is True
+            assert "container execution" in r2.stdout
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+        finally:
+            sandbox.close()
+
+    def test_close_and_close_async(self, sandbox):
+        """Test that close and close_async clean up state."""
+        import asyncio
+
+        sandbox.run("print('test')")
+        assert sandbox.active_sandbox_type is not None
+        sandbox.close()
+        assert sandbox.container is None or sandbox.container.container_id is None
+        assert sandbox.active_sandbox_type is not None
+
+        sb = Sandbox()
+        try:
+            sb.run("print('test')")
+            assert sb.active_sandbox_type is not None
+            asyncio.run(sb.close_async())
+            assert sb.container is None or sb.container.container_id is None
+        finally:
+            sb.close()
+
+    def test_lazy_container_not_created_until_upgrade(self):
+        """Test that ContainerSandbox is not created until first upgrade."""
+        sandbox = Sandbox()
+        try:
+            assert sandbox.container is None
+            sandbox.run("print('monty')")
+            assert sandbox.container is None
+            assert sandbox.active_sandbox_type == SandboxType.MONTY
+        finally:
+            sandbox.close()
+
+    def test_ping_in_monty_mode(self, sandbox):
+        """Test that ping() returns True in Monty mode (in-process)."""
+        sandbox.run("x = 1")
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
+        assert sandbox.ping() is True
+
+    def test_ping_in_container_mode(self):
+        """Test that ping() returns True after upgrading to container."""
+        sandbox = Sandbox(enable_network=True)
+        try:
+            sandbox.run("import json; print('monty')")
+            sandbox.run("class A: pass; print('container')")
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+            assert sandbox.ping() is True
+        finally:
+            sandbox.close()
+
+    def test_update_resource_limits_sets_config(self, sandbox):
+        """Test that update_resource_limits() updates config values."""
+        sandbox.update_resource_limits(memory_mb=512, cpus=2.0)
+        assert sandbox.max_memory_mb == 512
+        assert sandbox.max_cpus == 2.0
