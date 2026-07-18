@@ -16,3 +16,6 @@ logs/
 
 # VS Code configuration
 .vscode
+
+# Build artifacts for documentation site
+site/

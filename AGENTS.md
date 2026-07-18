@@ -1,0 +1,215 @@
+# Backyard — AI Agent Orientation
+
+## Project Overview
+
+Backyard provides secure, stateful Python sandboxes for AI coding agents. It has two backends:
+
+- **MontySandbox** (`src/backyard/monty_sandbox.py`) — In-process REPL using `pydantic-monty` for fast execution. Monty is a minimal Python interpreter written in Rust.
+- **ContainerSandbox** (`src/backyard/container_sandbox.py`) — Out-of-process Docker/Podman container for full isolation
+
+The unified **Sandbox** (`src/backyard/sandbox.py`) auto-routes code between them.
+
+## Directory Layout
+
+```
+src/backyard/
+├── __init__.py              # Public API exports
+├── sandbox.py               # Unified Sandbox with Monty→Container routing
+├── monty_sandbox.py         # MontySandbox (pydantic-monty REPL)
+├── container_sandbox.py     # ContainerSandbox (Docker/Podman lifecycle)
+├── types.py                 # Dataclasses (SandboxConfig, SandboxInput, etc.)
+├── errors.py                # Error class hierarchy (SandboxError, etc.)
+├── py.typed                 # PEP 561 marker
+├── tui/
+│   ├── __init__.py
+│   ├── __main__.py          # Textual TUI entry point
+│   ├── app.py               # SandboxApp Textual app
+│   ├── sandbox_manager.py   # SandboxManager wrapper
+│   ├── screens/
+│   │   ├── __init__.py
+│   │   ├── main.py          # Main screen
+│   │   ├── settings.py      # Settings modal
+│   │   └── dialogs.py       # Export/confirm dialogs
+│   └── widgets/
+│       ├── __init__.py
+│       ├── cell.py          # Cell input widget
+│       ├── output.py        # Output display widget
+│       └── sidebar.py       # Sidebar widget
+├── container/
+│   ├── __init__.py
+│   ├── daemon.py            # Unix socket server (runs INSIDE container)
+│   ├── relay.py             # docker exec stdin/stdout → Unix socket bridge
+│   └── Dockerfile           # Container image definition
+└── utils/
+    ├── __init__.py          # Re-exports all utilities
+    ├── logging.py           # Structured JSON logging
+    ├── runtime.py           # Container engine detection, gVisor checks
+    ├── files.py             # Gitignore parsing, file tracking, snapshots
+    ├── async_utils.py       # Background event loop, run_sync()
+    ├── dependencies.py      # Module→PyPI name mapping + dep detection
+    ├── fetch_mapping.py     # Fetch module mapping from marimo
+    ├── config.py            # BACKYARD_* env var config helpers
+    └── module_mapping.json  # Module→PyPI package name mapping data
+
+tests/
+├── conftest.py                           # Shared fixtures & mocks
+├── test_sandbox.py                       # Unified Sandbox routing tests
+├── test_sandbox_edge_cases.py            # Execution props, Monty compat, type checking
+├── test_monty_restricted_os.py           # RestrictedOSAccess tests
+├── test_container_sandbox_unit.py        # ContainerSandbox unit tests
+├── test_daemon_edge_cases.py             # Daemon handler edge cases
+├── test_utils_dependencies.py            # Dependency detection tests
+├── test_utils_files.py                   # File ops, gitignore, snapshots
+├── test_utils_runtime.py                 # Runtime detection + gVisor tests
+├── monty/
+│   ├── test_monty_sandbox.py             # MontySandbox integration tests
+│   ├── test_readonly.py                  # Read-only mode tests
+│   └── test_monty_host_sync.py           # Host filesystem sync tests
+├── container/
+│   ├── test_container_sandbox.py         # Container integration tests (real Docker/Podman)
+│   ├── test_daemon.py                    # Daemon: ShellResult, SandboxShell, DaemonHandler
+│   └── test_relay.py                     # Relay: _exchange, main()
+└── tui/
+    └── test_tui.py                       # TUI lifecycle & widget tests
+```
+
+## Key Architecture
+
+### Sandbox routing (`sandbox.py`)
+
+`_resolve_target_type(code)` checks:
+1. If `require_container=True` → Container
+2. If already using Container → Container
+3. Run `_can_run_in_monty(code)` AST analysis → Monty or Container
+
+### Monty compatibility (`sandbox.py`)
+
+Code is incompatible with Monty if it uses:
+- Lines > 65,535 characters
+- Modules not in `MONTY_SUPPORTED_MODULES` (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`)
+- Class definitions (`ast.ClassDef`)
+- Pattern matching (`ast.Match`)
+- Delete statements (`ast.Delete`)
+
+### Upgrade flow (`sandbox.py`)
+
+1. Lazy-create `ContainerSandbox`
+2. Clear Monty REPL
+3. Replay all `self.history` entries on container via `_replay_history()`
+4. Continue executing on container
+
+### Daemon protocol (`container/daemon.py`)
+
+Newline-delimited JSON over Unix socket (`/tmp/sandbox.sock`):
+
+```
+→ {"code": "print('hello')"}
+← {"success": true, "stdout": "hello\n", "stderr": "", "result": null, "error": null}
+```
+
+Request types: `ping`, `reset`, `code`, `packages`
+
+### Relay (`container/relay.py`)
+
+Runs as `docker exec -i <container> python3 /sandbox/relay.py`. Reads JSON from stdin, forwards to daemon Unix socket, writes JSON response to stdout.
+
+## Important Gotchas
+
+- **Monty async limitation**: `feed_run_async` does not support `mount` (directory mounts). Only the OS access layer is used in async mode.
+- **Monty repl limits**: `ResourceLimits` are set at construction and immutable. To change limits, the REPL is recreated via `dump()`/`load()` to preserve state.
+- **Container restarts**: Toggling read-only mode restarts the container with different mount flags, then replays history.
+- **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent).
+- **`--userns=keep-id`**: Only applied for podman (fixes volume write permissions with rootless podman).
+- **gVisor**: Auto-detected and used via `--runtime runsc`; no user config needed.
+
+## Running Tests
+
+```shell
+# All tests (omit --cov for speed)
+uv run pytest
+
+# Specific backend
+uv run pytest tests/monty/
+uv run pytest tests/container/
+
+# With coverage
+uv run pytest --cov
+
+# Lint and format
+uv run ruff check .
+uv run ruff format --check .
+
+# Type check
+uv run ty check src/backyard/
+```
+
+## Documentation
+
+- User docs: `docs/` (zensical — `uv run zensical serve`) -- `zensical` is the successor to Material for Mkdocs
+- Design specs: `openspec/specs/` (spec-driven development)
+- Quickstart: `docs/quickstart.md`
+- API reference: `docs/api-reference.md`
+- Usage guide: `docs/usage-guide.md`
+- TUI guide: `docs/tui-guide.md`
+- Project design: `docs/design.md`
+
+## Common Tasks
+
+### Adding a new error type
+1. Add class in `errors.py` (inherit from `SandboxError`)
+2. Map in `monty_sandbox.py:_wrap_exception()`
+3. Map in `container_sandbox.py:run_async()` (daemon error response)
+
+### Adding a new config option
+1. Add to `SandboxConfig` in `types.py`
+2. Add to `Sandbox.__init__()` params + config dicts
+3. Add to both backend init methods
+4. Add property with getter/setter in `sandbox.py`
+
+### Adding a new daemon request type
+1. Add handler in `container/daemon.py:DaemonHandler.handle()`
+2. Add `_handle_*` method
+3. Add test in `tests/container/test_daemon.py`
+
+## Design Specs (openspec)
+
+See `openspec/specs/` for structured design documentation:
+
+- `architecture/` — Dual-backend architecture, file layout
+- `sandbox-api/` — Unified API design, error hierarchy
+- `container-daemon/` — Daemon/relay protocol, IPython replacement rationale
+- `monty-container-routing/` — Auto-routing, upgrade flow, history replay
+- `security-model/` — Defense layers, read-only mode, gVisor
+
+# Coding conventions
+- Use Convential Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
+- Break up large changes into smaller, logically grouped commits
+- Use stacked PRs to make reviews simpler:
+
+```shell
+# Ensure the gh-stack extension is available
+gh extension install github/gh-stack
+
+# Add AI skills for a reference guide
+gh skill install github/gh-stack
+
+# Initialize the base layer (the one that first branches off of `main`)
+gh stack init base-layer
+
+# ...Make changes and commit to 'base-layer'...then:
+gh stack add second-layer
+
+# ...Make changes and commit to 'second-layer', which is itself based on the branch base-layer.
+# Add more layers as needed, each one a logical unit that builds on the previous branch
+gh stack add third-layer
+
+# Push all branches to the remote
+gh stack push
+
+# View the stack layout
+gh stack view
+
+# Send the stacked PRs to GitHub
+gh stack submit
+
+```
