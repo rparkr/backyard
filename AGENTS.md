@@ -182,7 +182,7 @@ See `openspec/specs/` for structured design documentation:
 - `security-model/` — Defense layers, read-only mode, gVisor
 
 # Coding conventions
-- Use Convential Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
+- Use Conventional Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
 - Break up large changes into smaller, logically grouped commits
 - Use stacked PRs to make reviews simpler:
 
