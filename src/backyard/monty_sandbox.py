@@ -573,7 +573,6 @@ class MontySandbox:
     def run(
         self,
         code: str,
-        max_workers: int | None = None,
         max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
         env_vars: dict[str, str] | None = None,
@@ -592,7 +591,6 @@ class MontySandbox:
 
         Args:
             code: Python source code to execute.
-            max_workers: Not used (kept for API compatibility).
             max_duration_sec: Override per-call time limit.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
@@ -684,7 +682,6 @@ class MontySandbox:
     async def run_async(
         self,
         code: str,
-        max_workers: int | None = None,
         max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
         env_vars: dict[str, str] | None = None,
@@ -708,7 +705,6 @@ class MontySandbox:
 
         Args:
             code: Python source code to execute.
-            max_workers: Not used (kept for API compatibility).
             max_duration_sec: Override per-call time limit.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
