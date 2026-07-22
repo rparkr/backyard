@@ -17,7 +17,7 @@ jobs:
       - name: Build Docker container image
         run: |
           docker build --tag backyard-sandbox:latest \
-            --file src/backyard/Dockerfile .
+            --file src/backyard/container/Dockerfile .
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.1.0
@@ -58,7 +58,7 @@ jobs:
       - name: Build Docker container image
         run: |
           podman build --tag backyard-sandbox:latest \
-            --file src/backyard/Dockerfile .
+            --file src/backyard/container/Dockerfile .
 
       - name: Install uv
         uses: astral-sh/setup-uv@v8.1.0
