@@ -1,9 +1,9 @@
 """Unified sandbox that auto-routes code to Monty and transparently upgrades to a container.
 
 `Sandbox` is the primary entrypoint for the backyard library. It delegates
-to `MontySandbox` for fast in-process execution and automatically upgrades
-to `ContainerSandbox` when the code requires features Monty does not support
-(third-party imports, class definitions, pattern matching, etc.).
+to `MontySandbox` for fast execution and automatically upgrades to `ContainerSandbox`
+when the code requires features Monty does not support (third-party imports, class
+definitions, `del` statements, etc.).
 
 Usage:
     >>> from backyard import Sandbox
@@ -408,7 +408,7 @@ class Sandbox:
 
         Returns:
             True if the container is running and responsive, or
-            True for Monty (always responsive when in-process).
+            True for Monty (which doesn't rely on a daemon so it is always responsive).
         """
         if self.container and self.container.container_id:
             return self.container.ping()

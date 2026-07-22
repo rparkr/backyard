@@ -2,10 +2,10 @@
 
 Provides secure, stateful Python code execution via two backends:
 
-  - **MontySandbox**: Lightweight, in-process sandbox using
-    `pydantic-monty`. Zero-dependency Python-in-Python execution.
-  - **ContainerSandbox**: Full-isolation container-based sandbox using
-    Podman or Docker, with package installation via `uv`.
+  - **MontySandbox**: Lightweight sandbox using `pydantic-monty`, a minimal, Rust-based
+    Python interpreter.
+  - **ContainerSandbox**: Container-based sandbox using Podman or Docker, with package
+    installation via `uv`.
 
 The unified `Sandbox` entrypoint auto-routes code to Monty for
 compatible code and transparently upgrades to a container (Docker/Podman) when unsupported

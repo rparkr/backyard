@@ -1,15 +1,16 @@
-"""In-process Python sandbox using `pydantic-monty`.
+"""Fast, lightweight Python sandbox using `pydantic-monty`.
 
-`MontySandbox` provides lightweight, zero-dependency Python-in-Python
-code execution. It uses the `pydantic-monty` library to create an isolated
-REPL that runs inside the host process with configurable resource limits.
+`MontySandbox` provides lightweight, Python code execution using the `pydantic-monty`
+library, a minimal, Rust-based Python interpreter. It supports workspace directory
+mounts, resource limits, read-only mode, file change tracking, external function calling,
+and optional type checking.
 
 Key features:
-  - In-process execution (no container overhead)
+  - No container overhead; startup times are extremely fast (usually <5ms)
   - Resource limits (time, memory, allocations, recursion depth)
   - Read-only mode with restricted filesystem access
   - File change tracking
-  - External function injection
+  - External function calling (runs outside of the sandbox)
   - Optional type checking
 
 The module also applies a monkey-patch to `pydantic-monty`'s OS access layer
@@ -206,11 +207,11 @@ _SENTINEL = object()
 
 
 class MontySandbox:
-    """In-process Python sandbox using the `pydantic-monty` REPL.
+    """Python sandbox using the `pydantic-monty` REPL.
 
-    Executes Python code in an isolated in-process REPL environment with
+    Executes Python code in an isolated REPL environment with
     configurable resource limits. Supports workspace directory mounts,
-    file change tracking, external function injection, and read-only mode.
+    file change tracking, external function calling, and read-only mode.
 
     Attributes:
         config: The `SandboxConfig` used to initialize this sandbox.

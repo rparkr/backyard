@@ -19,7 +19,7 @@ The unified `Sandbox` entrypoint auto-routes code to Monty for compatible code a
 - **[gVisor](https://gvisor.dev/) support** — Automatic kernel-level sandboxing when `runsc` is available
 - **Async API** — `run_async()` for non-blocking use in async agent harnesses
 
-> **Note**: The container-backed `Sandbox` requires [Podman](https://podman.io/) or [Docker](https://www.docker.com/) on your system. Monty-only usage (stdlib modules) works with zero external dependencies.
+> **Note**: The container-backed `Sandbox` requires [Podman](https://podman.io/) or [Docker](https://www.docker.com/) on your system. Monty-only usage (which supports limited stdlib modules plus external functions) comes built-in.
 
 ## Quick example
 

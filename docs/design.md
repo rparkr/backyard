@@ -83,12 +83,12 @@ Separation of concerns. `utils/utils.py` was split into focused modules (`runtim
 
 | Layer | Monty | Container |
 |-------|-------|-----------|
-| Network isolation | Not needed (in-process) | `--network none` |
+| Network isolation | Not needed (no network support) | `--network none` |
 | Memory limit | `ResourceLimits.max_memory` | `--memory` cgroup |
 | Time limit | `ResourceLimits.max_duration_secs` | `subprocess.run(timeout=...)` |
 | Filesystem isolation | `RestrictedOSAccess` | Bind mounts for workspace only; host isolated by container boundary |
 | Read-only mode | Blocks write ops in `dispatch()` | `ro,z` bind mount + container restart |
-| Process isolation | In-process | Separate container, non-root user |
+| Process isolation | Separate process via Rust binary | Separate container, non-root user |
 | gVisor (optional) | N/A | `--runtime runsc` |
 
 ## Error handling philosophy

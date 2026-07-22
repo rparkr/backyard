@@ -6,7 +6,7 @@ Approved
 
 ## Context
 
-Backyard provides secure, stateful Python code execution for AI coding agents via two sandbox backends: Monty (lightweight, zero-dependency Python-in-Python) and Container (full-isolation with Docker/Podman).
+Backyard provides secure, stateful Python code execution for AI coding agents via two sandbox backends: Monty (lightweight) and Container (Docker/Podman).
 
 The library was originally built for RLVR/GRPO training (stateless, parallel execution) and was later repurposed for AI coding agents (stateful, sequential execution).
 
@@ -17,7 +17,7 @@ The library was originally built for RLVR/GRPO training (stateless, parallel exe
 The library exposes a single `Sandbox` entrypoint that auto-routes code between two backends. This design was chosen because:
 
 1. **Efficiency by default**: Monty is instant (no container overhead) and sufficient for ~90% of common code.
-2. **Full isolation when needed**: Container backend supports any Python package and provides OS-level isolation.
+2. **Full isolation when needed**: Container backend supports any Python package and provides OS-level isolation via gVisor.
 3. **Transparent upgrade**: Code seamlessly transitions from Monty to Container when unsupported features are detected.
 
 ### Stateful, sequential execution

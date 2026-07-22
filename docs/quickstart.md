@@ -14,7 +14,7 @@ Or with `pip`:
 pip install backyard
 ```
 
-> **Note**: To use the container-backed `Sandbox` (for third-party packages, full Python features, or stronger isolation), you need either [Podman](https://podman.io/) or [Docker](https://www.docker.com/) installed and running on your system. The sandbox auto-detects which runtime is available. Monty-only usage (stdlib modules only) requires no external dependencies.
+> **Note**: To use the container-backed `Sandbox` (for third-party packages or full Python features), you need either [Podman](https://podman.io/) or [Docker](https://www.docker.com/) installed and running on your system. The sandbox auto-detects which runtime is available. Monty-only usage (which supports limited stdlib modules plus external functions) comes built-in.
 
 ### Optional dependencies
 

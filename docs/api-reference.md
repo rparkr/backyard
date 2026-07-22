@@ -89,7 +89,7 @@ All parameters can be set via `BACKYARD_*` environment variables, which take eff
 
 ## `MontySandbox`
 
-In-process Python sandbox using `pydantic-monty`.
+Python sandbox using [`pydantic-monty`](https://github.com/pydantic/monty), a minimal, Rust-based Python interpreter.
 
 ```python
 class MontySandbox:
@@ -130,7 +130,7 @@ class MontySandbox:
 
 ## `ContainerSandbox`
 
-Full-isolation container sandbox using Podman or Docker.
+Container sandbox using Podman or Docker supporting all Python features, including third-party packages (if enabled).
 
 ```python
 class ContainerSandbox:

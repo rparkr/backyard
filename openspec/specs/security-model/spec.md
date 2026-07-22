@@ -14,13 +14,13 @@ The sandbox executes arbitrary Python code from AI agents. This code may be untr
 
 | Mechanism | Monty | Container |
 |-----------|-------|-----------|
-| Network isolation | Not needed (in-process) | `--network none` |
+| Network isolation | Not needed (network access not supported) | `--network none` |
 | Memory limit | `ResourceLimits.max_memory` | `--memory` cgroup |
 | CPU limit | Not supported | `--cpus` cgroup |
 | Time limit | `ResourceLimits.max_duration_secs` | `subprocess.run(timeout=...)` |
 | Filesystem isolation | `RestrictedOSAccess` blocks `.git`/`.venv`/`node_modules` | Bind mounts for workspace only; host isolated by container boundary |
 | Read-only mode | `RestrictedOSAccess` blocks write ops | `ro,z` bind mount + container restart |
-| Process isolation | In-process (same Python process) | Separate container with non-root user |
+| Process isolation | Separate Rust process | Separate container with non-root user |
 | gVisor (optional) | N/A | Auto-detection and use of `runsc` runtime |
 
 ### Container security
