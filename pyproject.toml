@@ -34,7 +34,8 @@ dev = [
 
 [project.optional-dependencies]
 tui = [
-    # textual is the application framework used to build the TUI
+    # textual is the application framework used to build the TUI,
+    # the "syntax" extra provides syntax highlighting for code blocks.
     "textual[syntax]>=8.2.8",
 ]
 
