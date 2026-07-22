@@ -3,7 +3,7 @@
 Fast Python Sandbox for AI agent harnesses.
 
 `backyard` supports transparent execution of Python code using either:
-- [Pydantic-Monty](https://github.com/pydantic/monty): an ultra-fast, minimal Python interpreter
+- [Pydantic-Monty](https://github.com/pydantic/monty): an ultra-fast, minimal Python interpreter written in Rust
 - a container engine (Docker or Podman): full-featured Python support
 
 ## Getting started
@@ -25,8 +25,6 @@ pip install backyard
 ### Python API
 
 ```python
-from pprint import pprint
-
 from backyard import Sandbox
 
 sandbox = Sandbox()
@@ -37,18 +35,41 @@ print("hello from the sandbox! 🏖🏰")
 
 result = sandbox.run(code)
 
-pprint(result)
+print(result.stdout)
 ```
 
+### TUI
+`backyard` comes with a notebook-like Text-based User Inferface for trying out the sandboxes in your terminal. It requires the `tui` extra:
+
+```shell
+uv add "backyard[tui]"
+```
+
+```shell
+uv run backyard
+
+# Or, if you've activated the .venv already, you can do:
+# backyard
+```
+
+#### Demo
+Here's an example of the built-in TUI to test out the sandboxes in a notebook-like environment which transparently switches to a container-backed sandbox when requiring third-party Python libraries or network access.
+
+![TUI demo](./docs/assets/backyard.gif)
+_Demo recorded with [asciinema](https://github.com/asciinema/asciinema)._
+
 ## Security
+Both sandbox backends provide strong security measures for running agent-generated code: read-only file mounting, resource constraints (memory, CPU usage, timeouts), and network restrictions.
+
+For an added layer of security for container-based sandboxes, `backyard` supports the `gVisor` container runtime.
 
 ### gVisor (runsc) sandboxing
 
-For maximum isolation when running untrusted code, `backyard` automatically detects and uses **gVisor** (`runsc`) as the container runtime if it is registered with your container engine. gVisor provides an additional kernel-level security boundary between the sandboxed code and the host system.
+For maximum isolation when running untrusted code, `backyard` automatically detects and uses [**gVisor**](https://github.com/google/gvisor) (`runsc`) as the container runtime if it is registered with your container engine. gVisor provides an additional kernel-level security boundary between the sandboxed code and the host system.
 
 If gVisor is not detected, `backyard` falls back to the default `runc` runtime and logs a warning.
 
-#### Installing gVisor
+#### [Installing gVisor](https://gvisor.dev/docs/user_guide/install/)
 
 1. Install the `runsc` binary:
 
@@ -100,7 +121,7 @@ Originally, I built the dual-engine sandbox [for fine-tuning large language mode
 I then expanded the sandbox capabilities for use in the [`my-ai`](https://github.com/rparkr/my-ai) coding agent harness I am building.
 
 ### Where does the name _backyard_ come from?
-The term "sandbox" refers to a controlled environment where untrusted code can be run safely.
+The term [_sandbox_](https://en.wikipedia.org/wiki/Sandbox_(computer_security)) refers to a controlled environment where untrusted code can be run safely.
 
 In the physical world, a sandbox is a place where children explore and imagine as they create and shape the world around them. 🏖🏰
 

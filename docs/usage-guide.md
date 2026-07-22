@@ -2,7 +2,7 @@
 
 ## Requirements
 
-To use the container-backed `Sandbox` (third-party packages, full Python features, stronger isolation), you need either [Podman](https://podman.io/) or [Docker](https://www.docker.com/) installed and running. The sandbox auto-detects which runtime is available. Monty-only usage (stdlib modules) requires no external dependencies.
+To use the container-backed `Sandbox` (third-party packages, full Python features), you need either [Podman](https://podman.io/) or [Docker](https://www.docker.com/) installed and running. The sandbox auto-detects which runtime is available. Monty-only usage (limited stdlib modules plus external functions) comes built-in.
 
 ## How the sandbox works
 
@@ -10,7 +10,7 @@ Backyard provides two backends that both maintain persistent state across code e
 
 | Backend | Execution | Isolation | Speed | Supports |
 |---------|-----------|-----------|-------|----------|
-| Monty | In-process, Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | limited set of stdlib modules (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`), basic Python syntax (variables, functions, loops, etc.), any arbitrary Python function via `external_functions` |
+| Monty | Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | limited set of stdlib modules (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`), basic Python syntax (variables, functions, loops, etc.), any arbitrary Python function via `external_functions` |
 | Container | Out-of-process (Docker/Podman) | Resource limits (CPU, memory, timeout), opt-in filesystem mounting | ~500ms per call | Any Python package, any feature |
 
 The `Sandbox` class starts with Monty by default and transparently upgrades to a container when the code requires features Monty cannot provide, automatically restoring state by replaying code-execution history.

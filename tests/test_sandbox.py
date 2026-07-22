@@ -326,7 +326,7 @@ class TestSandbox:
             sandbox.close()
 
     def test_ping_in_monty_mode(self, sandbox):
-        """Test that ping() returns True in Monty mode (in-process)."""
+        """Test that ping() returns True in Monty mode."""
         sandbox.run("x = 1")
         assert sandbox.active_sandbox_type == SandboxType.MONTY
         assert sandbox.ping() is True

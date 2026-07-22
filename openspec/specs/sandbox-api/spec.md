@@ -6,7 +6,7 @@ Approved
 
 ## Context
 
-The sandbox library needs a simple, unified API that AI agents can use to execute Python code safely. The API must support both the in-process Monty backend and the full-isolation container backend without exposing implementation details to the caller.
+The sandbox library needs a simple, unified API that AI agents can use to execute Python code safely. The API must support both the Monty backend and the container backend without exposing implementation details to the caller.
 
 ## Decision
 

@@ -2,10 +2,10 @@
 
 ## Project Overview
 
-Backyard provides secure, stateful Python sandboxes for AI coding agents. It has two backends:
+Backyard provides secure, stateful Python sandboxes for AI coding agents. It has two backends, each of which is set up to behave like a REPL or IPython notebook:
 
-- **MontySandbox** (`src/backyard/monty_sandbox.py`) — In-process REPL using `pydantic-monty` for fast execution. Monty is a minimal Python interpreter written in Rust.
-- **ContainerSandbox** (`src/backyard/container_sandbox.py`) — Out-of-process Docker/Podman container for full isolation
+- **MontySandbox** (`src/backyard/monty_sandbox.py`) — Lightweight, ultra-fast Python sandbox that supports a limited subset of Python features along with external functions (defined outside of the sandbox). Uses the `pydantic-monty` library, a minimal Python interpreter written in Rust.
+- **ContainerSandbox** (`src/backyard/container_sandbox.py`) — Docker/Podman container with full Python support including third-party packages and network access (if enabled).
 
 The unified **Sandbox** (`src/backyard/sandbox.py`) auto-routes code between them.
 
@@ -38,7 +38,7 @@ src/backyard/
 ├── container/
 │   ├── __init__.py
 │   ├── daemon.py            # Unix socket server (runs INSIDE container)
-│   ├── relay.py             # docker exec stdin/stdout → Unix socket bridge
+│   ├── relay.py             # docker exec stdin/stdout → Unix socket bridge for submitting Python code
 │   └── Dockerfile           # Container image definition
 └── utils/
     ├── __init__.py          # Re-exports all utilities
@@ -47,9 +47,9 @@ src/backyard/
     ├── files.py             # Gitignore parsing, file tracking, snapshots
     ├── async_utils.py       # Background event loop, run_sync()
     ├── dependencies.py      # Module→PyPI name mapping + dep detection
-    ├── fetch_mapping.py     # Fetch module mapping from marimo
+    ├── fetch_mapping.py     # Fetch module mapping from Marimo source
     ├── config.py            # BACKYARD_* env var config helpers
-    └── module_mapping.json  # Module→PyPI package name mapping data
+    └── module_mapping.json  # Module→PyPI package name mapping data; sourced from Marimo
 
 tests/
 ├── conftest.py                           # Shared fixtures & mocks
@@ -93,9 +93,11 @@ Code is incompatible with Monty if it uses:
 
 ### Upgrade flow (`sandbox.py`)
 
+When an unsupported feature is detected, the sandbox transparently upgrades to a `ContainerSandbox`.
+
 1. Lazy-create `ContainerSandbox`
 2. Clear Monty REPL
-3. Replay all `self.history` entries on container via `_replay_history()`
+3. Replay all `self.history` entries on container via `_replay_history()`. Includes a callback for progress tracking and an estimation of time required for replay.
 4. Continue executing on container
 
 ### Daemon protocol (`container/daemon.py`)
@@ -119,7 +121,7 @@ Runs as `docker exec -i <container> python3 /sandbox/relay.py`. Reads JSON from 
 - **Monty repl limits**: `ResourceLimits` are set at construction and immutable. To change limits, the REPL is recreated via `dump()`/`load()` to preserve state.
 - **Container restarts**: Toggling read-only mode restarts the container with different mount flags, then replays history.
 - **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent).
-- **`--userns=keep-id`**: Only applied for podman (fixes volume write permissions with rootless podman).
+- **`--userns=keep-id`**: Applied only for podman, not Docker (fixes volume write permissions with rootless podman).
 - **gVisor**: Auto-detected and used via `--runtime runsc`; no user config needed.
 
 ## Running Tests
@@ -138,6 +140,8 @@ uv run pytest --cov
 # Lint and format
 uv run ruff check .
 uv run ruff format --check .
+# Automatically fix linting errors
+uv run ruff check --fix .
 
 # Type check
 uv run ty check src/backyard/
@@ -145,7 +149,7 @@ uv run ty check src/backyard/
 
 ## Documentation
 
-- User docs: `docs/` (zensical — `uv run zensical serve`) -- `zensical` is the successor to Material for Mkdocs
+- User docs: `docs/` (zensical — `uv run zensical serve`). `zensical` is the successor to Material for Mkdocs
 - Design specs: `openspec/specs/` (spec-driven development)
 - Quickstart: `docs/quickstart.md`
 - API reference: `docs/api-reference.md`
@@ -184,32 +188,15 @@ See `openspec/specs/` for structured design documentation:
 # Coding conventions
 - Use Conventional Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
 - Break up large changes into smaller, logically grouped commits
-- Use stacked PRs to make reviews simpler:
+- Use stacked PRs to make reviews simpler, ensuring that each set of changes functions on its own. You can use the `gh stack` CLI to assist with stacked PRs:
 
 ```shell
-# Ensure the gh-stack extension is available
-gh extension install github/gh-stack
+# Check if the `gh stack` CLI is available:
+gh stack --help
 
-# Add AI skills for a reference guide
-gh skill install github/gh-stack
+# If not, install it:
+# gh extension install github/gh-stack
 
-# Initialize the base layer (the one that first branches off of `main`)
-gh stack init base-layer
-
-# ...Make changes and commit to 'base-layer'...then:
-gh stack add second-layer
-
-# ...Make changes and commit to 'second-layer', which is itself based on the branch base-layer.
-# Add more layers as needed, each one a logical unit that builds on the previous branch
-gh stack add third-layer
-
-# Push all branches to the remote
-gh stack push
-
-# View the stack layout
-gh stack view
-
-# Send the stacked PRs to GitHub
-gh stack submit
-
+# Optional: add AI skills for a reference guide
+# gh skill install github/gh-stack
 ```

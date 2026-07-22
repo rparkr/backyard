@@ -1,11 +1,11 @@
 # Design Decisions
 
-This document explains the key architectural decisions made while building Backyard. For full design specifications, see `openspec/specs/`.
+This document explains the key architectural decisions made while building Backyard. For full design specifications, see [`openspec/specs/`](https://github.com/rparkr/backyard/tree/main/openspec/specs).
 
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart
     subgraph Host["Host Process"]
         A["Client Code"] --> B["Sandbox"]
         B --> C["Monty Sandbox (REPL)"]
@@ -26,7 +26,7 @@ flowchart LR
 ### Why `docker exec` + Unix socket instead of TCP/HTTP?
 
 - **Network isolation**: TCP requires port mapping (`-p` flag), which breaks `--network none`. Unix sockets are filesystem-based and work with full network isolation.
-- **Cross-platform portability**: `docker exec` works identically on Linux, macOS, and Windows. Bind-mounted Unix sockets only work on Linux/macOS/Windows+WSL2.
+- **Cross-platform portability**: `docker exec` works identically on Linux, macOS, and Windows. Bind-mounted Unix sockets work only on Linux/macOS/Windows+WSL2.
 - **No ports to manage**: Eliminates port conflicts and port-scanning attack surface.
 - **Simple protocol**: Newline-delimited JSON over a Unix socket — no HTTP parsing overhead.
 
@@ -61,7 +61,7 @@ AI agents need to execute code incrementally — defining variables, importing l
 
 - **Efficiency by default**: Monty is fast (no container overhead) for ~90% of common code
 - **Transparent upgrade**: History replay restores state on the new backend seamlessly
-- **Lazy initialization**: Container is only created when needed, avoiding eager subprocess calls
+- **Lazy initialization**: Container is created only when needed, avoiding eager `subprocess` calls
 
 ### Why gVisor support?
 
@@ -73,22 +73,18 @@ Running container processes as root is a well-known security risk. The `sandbox`
 
 ### Why read-only permissions?
 
-AI agent safety — ensures agents must receive explicit user permission before modifying workspace files. The design supports dynamic permission changes during active sessions.
-
-### Why modular file layout?
-
-Separation of concerns. `utils/utils.py` was split into focused modules (`runtime.py`, `files.py`, `async_utils.py`, `logging.py`). `docker_sandbox.py` was renamed to `container_sandbox.py` since the implementation supports both Docker and Podman transparently.
+AI agent safety. It ensures agents must receive explicit user permission before modifying workspace files. The design supports dynamic permission changes during active sessions.
 
 ## Security model
 
 | Layer | Monty | Container |
 |-------|-------|-----------|
-| Network isolation | Not needed (in-process) | `--network none` |
+| Network isolation | Not needed (no network support) | `--network none` |
 | Memory limit | `ResourceLimits.max_memory` | `--memory` cgroup |
 | Time limit | `ResourceLimits.max_duration_secs` | `subprocess.run(timeout=...)` |
 | Filesystem isolation | `RestrictedOSAccess` | Bind mounts for workspace only; host isolated by container boundary |
 | Read-only mode | Blocks write ops in `dispatch()` | `ro,z` bind mount + container restart |
-| Process isolation | In-process | Separate container, non-root user |
+| Process isolation | Separate process via Rust binary | Separate container, non-root user |
 | gVisor (optional) | N/A | `--runtime runsc` |
 
 ## Error handling philosophy

@@ -1,8 +1,8 @@
 """Container-based Python sandbox using Podman or Docker.
 
-`ContainerSandbox` provides full-isolation code execution by running
-Python inside a disposable container. It manages the full container lifecycle:
-image building, container start/stop, package installation via `uv`,
+`ContainerSandbox` provides full Python feature support by running
+Python inside a container that persists across calls. It manages the full container
+lifecycle: image building, container start/stop, package installation via `uv`,
 and a persistent daemon for stateful execution.
 
 Architecture
