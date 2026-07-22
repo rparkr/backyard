@@ -23,8 +23,8 @@ ENV UV_COMPILE_BYTECODE=1
 ENV TMPDIR=/tmp
 
 # Copy daemon and relay scripts
-COPY daemon.py /sandbox/daemon.py
-COPY relay.py /sandbox/relay.py
+COPY ./daemon.py /sandbox/daemon.py
+COPY ./relay.py /sandbox/relay.py
 
 # Run daemon on internal Unix socket (no TCP port needed)
 CMD ["python", "/sandbox/daemon.py", "--socket", "/tmp/sandbox.sock"]
