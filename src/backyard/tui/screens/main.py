@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
+# Avoid circular import referece to SandboxApp; defer importing
+# until the TUI is loaded.
+if TYPE_CHECKING:
+    from backyard.tui.app import SandboxApp
+
+from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Static
 from textual.widget import Widget
@@ -14,7 +21,13 @@ from .dialogs import ConfirmDialog, ExportDialog
 
 
 class MainScreen(Widget):
-    def compose(self) -> None:
+    @property
+    def _typed_app(self) -> SandboxApp:
+        from backyard.tui.app import SandboxApp
+
+        return cast(SandboxApp, self.app)
+
+    def compose(self) -> ComposeResult:
         with Horizontal():
             yield SandboxSidebar(id="sidebar")
             with VerticalScroll(id="notebook"):
@@ -46,7 +59,7 @@ class MainScreen(Widget):
         return cells[-1] if cells else None
 
     def _execute_cell(self, code: str) -> None:
-        app = self.app
+        app = self._typed_app
         sm = app.sandbox_manager
         cell = self._get_current_cell()
         if cell is None:
@@ -128,7 +141,7 @@ class MainScreen(Widget):
         sidebar.toggle()
 
     def export_session(self) -> None:
-        sm = self.app.sandbox_manager
+        sm = self._typed_app.sandbox_manager
         if not sm.history:
             self.app.notify("No cells to export", severity="warning")
             return
@@ -153,14 +166,14 @@ class MainScreen(Widget):
         self.app.push_screen(ExportDialog(), on_export_dialog)
 
     def clear_session(self) -> None:
-        def on_confirm(confirmed: bool) -> None:
+        def on_confirm(confirmed: bool | None) -> None:
             if confirmed:
                 self._do_clear()
 
         self.app.push_screen(ConfirmDialog("Clear all cells?"), on_confirm)
 
     def _do_clear(self) -> None:
-        self.app.sandbox_manager.clear()
+        self._typed_app.sandbox_manager.clear()
         asyncio.ensure_future(self._do_clear_async())
 
     async def _do_clear_async(self) -> None:
@@ -171,8 +184,8 @@ class MainScreen(Widget):
         await notebook.mount(cell)
         cell._code_area.focus()
 
-        self.app.total_cells = 0
-        self.app.last_duration = 0.0
+        self._typed_app.total_cells = 0
+        self._typed_app.last_duration = 0.0
         self._last_submitted_code = ""
 
         sidebar = self.query_one("#sidebar", SandboxSidebar)
