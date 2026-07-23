@@ -2,8 +2,8 @@
 
 <img
     alt="A logo with the word 'backyard' and an drawing of a sandbox with a shovel in it"
-    src="docs/assets/backyard-logo.svg"
-    style="width: 1280px; height: 160px; object-fit: cover; object-position: 55% 48%">
+    src="docs/assets/backyard-logo.svg">
+    <!-- style="width: 1280px; height: 160px; object-fit: cover; object-position: 55% 48%"> -->
 
 </div>
 
