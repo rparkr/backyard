@@ -12,6 +12,7 @@ from backyard.types import SandboxType
 from backyard.tui.sandbox_manager import SandboxManager
 from backyard.tui.screens.main import MainScreen
 from backyard.tui.screens.settings import SettingsModal
+from backyard.tui.widgets.sidebar import SandboxSidebar
 
 
 class SandboxApp(App):
@@ -104,16 +105,15 @@ class SandboxApp(App):
         def on_settings_dismissed(result: None) -> None:
             main = self.query_one(MainScreen)
             sm = self.sandbox_manager
-            sidebar = main.query_one("#sidebar")
-            if hasattr(sidebar, "update"):
-                sidebar.update(
-                    sandbox_type=sm.active_sandbox_type,
-                    max_duration=sm.max_duration_sec or 10.0,
-                    max_memory=sm.max_memory_mb or 256,
-                    max_cpus=sm.max_cpus or 1.0,
-                    workspace=sm.workspace,
-                    is_readonly=sm.readonly,
-                )
+            sidebar = main.query_one("#sidebar", SandboxSidebar)
+            sidebar.update(
+                sandbox_type=sm.active_sandbox_type,
+                max_duration=sm.max_duration_sec or 10.0,
+                max_memory=sm.max_memory_mb or 256,
+                max_cpus=sm.max_cpus or 1.0,
+                workspace=sm.workspace,
+                is_readonly=sm.readonly,
+            )
 
         self.push_screen(SettingsModal(self.sandbox_manager), on_settings_dismissed)
 
@@ -127,24 +127,21 @@ class SandboxApp(App):
 
     def watch_active_sandbox_type(self, value: SandboxType | None) -> None:
         try:
-            sidebar = self.query_one("#sidebar")
-            if hasattr(sidebar, "update"):
-                sidebar.update(sandbox_type=value)
+            sidebar = self.query_one("#sidebar", SandboxSidebar)
+            sidebar.update(sandbox_type=value)
         except Exception:
             pass
 
     def watch_total_cells(self, value: int) -> None:
         try:
-            sidebar = self.query_one("#sidebar")
-            if hasattr(sidebar, "update"):
-                sidebar.update(total_cells=value)
+            sidebar = self.query_one("#sidebar", SandboxSidebar)
+            sidebar.update(total_cells=value)
         except Exception:
             pass
 
     def watch_last_duration(self, value: float) -> None:
         try:
-            sidebar = self.query_one("#sidebar")
-            if hasattr(sidebar, "update"):
-                sidebar.update(last_duration=value)
+            sidebar = self.query_one("#sidebar", SandboxSidebar)
+            sidebar.update(last_duration=value)
         except Exception:
             pass

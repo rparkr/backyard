@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, Switch, Static
@@ -55,7 +56,7 @@ class SettingsModal(ModalScreen[None]):
         super().__init__()
         self._sm = sandbox_manager
 
-    def compose(self) -> None:
+    def compose(self) -> ComposeResult:
         with Vertical(id="settings-dialog"):
             yield Static("[bold]Sandbox Settings[/]", id="settings-title")
 

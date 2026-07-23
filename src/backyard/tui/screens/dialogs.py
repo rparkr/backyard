@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label
@@ -31,7 +32,7 @@ class ConfirmDialog(ModalScreen[bool]):
         self._title = title
         self._confirm_label = confirm_label
 
-    def compose(self) -> None:
+    def compose(self) -> ComposeResult:
         with Vertical(id="confirm-dialog"):
             yield Label(self._title)
             with Horizontal():
@@ -69,7 +70,7 @@ class ExportDialog(ModalScreen[str | None]):
     }
     """
 
-    def compose(self) -> None:
+    def compose(self) -> ComposeResult:
         with Vertical(id="export-dialog"):
             yield Label("[bold]Export Session[/bold]")
             yield Input(
