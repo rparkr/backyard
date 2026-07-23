@@ -11,8 +11,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/rparkr/backyard"
-Repository = "https://github.com/rparkr/backyard"
+homepage = "https://github.com/rparkr/backyard"
+repository = "https://github.com/rparkr/backyard"
+documentation = "https://rparkr.github.io/backyard"
 
 [dependency-groups]
 dev = [
