@@ -189,7 +189,7 @@ The TUI comes with a command palette that can be invoked with `Ctrl+P`. Users ca
 - Take a "screenshot" (an SVG)
 
 ![TUI showing command palette](./assets/tui-command-palette.png)
-_Invoke the command pallete to view settings, change the theme, and quit the TUI._
+_Invoke the command palette to view settings, change the theme, and quit the TUI._
 
 ## Backend awareness
 
