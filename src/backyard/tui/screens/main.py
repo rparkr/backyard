@@ -15,9 +15,9 @@ from textual.widgets import Static
 from textual.widget import Widget
 from backyard.types import FileChanges
 
-from ..widgets.cell import Cell
-from ..widgets.sidebar import SandboxSidebar
-from .dialogs import ConfirmDialog, ExportDialog
+from backyard.tui.widgets.cell import Cell
+from backyard.tui.widgets.sidebar import SandboxSidebar
+from backyard.tui.screens.dialogs import ConfirmDialog, ExportDialog
 
 
 class MainScreen(Widget):
