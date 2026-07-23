@@ -160,3 +160,4 @@ A big thank you to the following teams for their work that makes this project po
 - The [Zensical](https://github.com/zensical/zensical) team for the static site generator that powers `backyard`'s [documentation](https://rparkr.github.io/backyard) site.
 - Google's Gemini team for Gemini 3.6 Flash and the Nano Banana image-generation model, which I used to design the logo.
 - [Scofield Eric](https://dev.to/scofieldfree/i-built-a-browser-only-image-vectorizer-with-webassembly-3fnf) for creating [vectorize-image](https://vectorize-image.app/), which I used to convert the logo into SVG format
+- The [marimo](https://github.com/marimo-team/marimo) team for maintaining the [list](https://github.com/marimo-team/marimo/blob/main/marimo/_runtime/packages/module_name_to_pypi_name.py) of import-to-PyPI package names used in `backyard` for automatic dependency installation
