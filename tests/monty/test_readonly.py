@@ -201,9 +201,13 @@ class TestUnifiedSandboxReadonly:
         finally:
             sandbox.close()
 
-    def test_sandbox_require_container_with_readonly(self, tmp_path):
-        """require_container=True with readonly=True works together."""
-        sandbox = Sandbox(workspace=[tmp_path], require_container=True, readonly=True)
+    def test_sandbox_container_type_with_readonly(self, tmp_path):
+        """sandbox_type='container' with readonly=True works together."""
+        sandbox = Sandbox(
+            workspace=[tmp_path],
+            sandbox_type=SandboxType.CONTAINER,
+            readonly=True,
+        )
         try:
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert sandbox.readonly is True
@@ -229,9 +233,9 @@ class TestUnifiedSandboxReadonly:
         finally:
             sandbox.close()
 
-    def test_sandbox_allow_upgrade_false_with_readonly(self):
-        """readonly works with allow_upgrade_to_container=False."""
-        sandbox = Sandbox(allow_upgrade_to_container=False, readonly=True)
+    def test_monty_mode_with_readonly(self):
+        """readonly works with sandbox_type='monty'."""
+        sandbox = Sandbox(sandbox_type=SandboxType.MONTY, readonly=True)
         try:
             result = sandbox.run("1 + 1")
             assert result.success is True

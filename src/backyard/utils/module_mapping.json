@@ -2,7 +2,7 @@
     "_metadata": {
         "source": "https://github.com/marimo-team/marimo/blob/main/marimo/_runtime/packages/module_name_to_pypi_name.py",
         "description": "Mapping from Python module names to PyPI package names, sourced from marimo.",
-        "date_fetched": "2026-07-22T09:43:55.911302+00:00"
+        "date_fetched": "2026-07-31T12:20:46.311300+00:00"
     },
     "mapping": {
         "AFQ": "pyAFQ",

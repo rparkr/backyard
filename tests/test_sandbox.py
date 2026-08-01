@@ -92,8 +92,8 @@ class TestSandbox:
         finally:
             sandbox.close()
 
-    def test_sandbox_stateful_upgrade_replay(self):
-        """Test that upgrading to a container-backed sandbox replays history to restore state."""
+    def test_sandbox_stateful_auto_conversion(self):
+        """Test that auto mode converts to container and replays history to restore state."""
         sandbox = Sandbox()
         try:
             sandbox.run("y = 100")
@@ -105,9 +105,9 @@ class TestSandbox:
         finally:
             sandbox.close()
 
-    def test_require_container_constructor(self):
-        """Test that require_container=True starts in container immediately."""
-        sandbox = Sandbox(require_container=True)
+    def test_sandbox_type_container_constructor(self):
+        """Test that sandbox_type='container' starts in container immediately."""
+        sandbox = Sandbox(sandbox_type=SandboxType.CONTAINER)
         try:
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert sandbox.monty is None
@@ -117,12 +117,28 @@ class TestSandbox:
         finally:
             sandbox.close()
 
-    def test_resource_override(self):
-        """Test override of resource limits in run()."""
-        sandbox = Sandbox(max_duration_sec=30)
+    def test_resource_override_container(self):
+        """Test per-call override of resource limits in run() (Container mode).
+
+        Per-call max_duration_sec is not enforced in Monty mode — it is
+        set at the pool level via request_timeout. The override still works
+        in Container mode via asyncio.wait_for.
+        """
+        sandbox = Sandbox(sandbox_type=SandboxType.CONTAINER)
         try:
             code = "sum(range(50_000_000))"
             result = sandbox.run(code, max_duration_sec=0.1)
+            assert result.timed_out is True
+            assert result.exit_code == 124
+        finally:
+            sandbox.close()
+
+    def test_sandbox_level_timeout(self):
+        """Test sandbox-level max_duration_sec timeout in Monty mode."""
+        sandbox = Sandbox(max_duration_sec=0.1)
+        try:
+            code = "sum(range(50_000_000))"
+            result = sandbox.run(code)
             assert result.timed_out is True
             assert result.exit_code == 124
         finally:
@@ -181,9 +197,8 @@ class TestSandbox:
     def test_file_change_tracking(self, tmp_path):
         """Test that file changes are tracked and reported in SandboxExecution."""
         sandbox = Sandbox(
-            require_container=True,
+            sandbox_type=SandboxType.CONTAINER,
             workspace=[tmp_path],
-            track_file_changes=True,
         )
         try:
             res = sandbox.run(
@@ -196,9 +211,9 @@ class TestSandbox:
         finally:
             sandbox.close()
 
-    def test_allow_upgrade_false_raises_error(self):
-        """Test that allow_upgrade_to_container=False raises SandboxNotSupportedError for incompatible code."""
-        sandbox = Sandbox(allow_upgrade_to_container=False)
+    def test_monty_mode_raises_error_for_incompatible_code(self):
+        """Test that sandbox_type='monty' raises SandboxNotSupportedError for incompatible code."""
+        sandbox = Sandbox(sandbox_type=SandboxType.MONTY)
         try:
             code = "class Foo: pass"
             with pytest.raises(SandboxNotSupportedError):
@@ -206,9 +221,9 @@ class TestSandbox:
         finally:
             sandbox.close()
 
-    def test_allow_upgrade_false_monty_compatible_ok(self, sandbox):
-        """Test that Monty-compatible code works even with allow_upgrade_to_container=False."""
-        sandbox2 = Sandbox(allow_upgrade_to_container=False)
+    def test_monty_mode_compatible_code_ok(self, sandbox):
+        """Test that Monty-compatible code works in monty mode."""
+        sandbox2 = Sandbox(sandbox_type=SandboxType.MONTY)
         try:
             result = sandbox2.run("1 + 2")
             assert result.success is True
@@ -273,8 +288,8 @@ class TestSandbox:
         assert "async hello" in result.stdout
         assert result.result == 42
 
-    def test_run_async_upgrade_to_container(self):
-        """Test async execution upgrades to container when needed."""
+    def test_run_async_auto_conversion(self):
+        """Test async execution converts to container when needed."""
         import asyncio
 
         sandbox = Sandbox()
@@ -314,8 +329,8 @@ class TestSandbox:
         finally:
             sb.close()
 
-    def test_lazy_container_not_created_until_upgrade(self):
-        """Test that ContainerSandbox is not created until first upgrade."""
+    def test_lazy_container_not_created_until_conversion(self):
+        """Test that ContainerSandbox is not created until first auto-conversion."""
         sandbox = Sandbox()
         try:
             assert sandbox.container is None

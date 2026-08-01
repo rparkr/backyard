@@ -78,9 +78,10 @@ tests/
 ### Sandbox routing (`sandbox.py`)
 
 `_resolve_target_type(code)` checks:
-1. If `require_container=True` → Container
+1. If `sandbox_type` is `CONTAINER` → Container
 2. If already using Container → Container
-3. Run `_can_run_in_monty(code)` AST analysis → Monty or Container
+3. If `sandbox_type` is `MONTY` → Monty (or raises error on incompatible code)
+4. If `sandbox_type` is `AUTO` → Run `_can_run_in_monty(code)` AST analysis → Monty or Container (only if no file changes)
 
 ### Monty compatibility (`sandbox.py`)
 
@@ -91,14 +92,17 @@ Code is incompatible with Monty if it uses:
 - Pattern matching (`ast.Match`)
 - Delete statements (`ast.Delete`)
 
-### Upgrade flow (`sandbox.py`)
+### Convert flow (`sandbox.py`)
 
-When an unsupported feature is detected, the sandbox transparently upgrades to a `ContainerSandbox`.
+When an unsupported feature is detected in `AUTO` mode, the sandbox transparently converts to a `ContainerSandbox`. If file changes exist, conversion is blocked with a helpful error.
 
 1. Lazy-create `ContainerSandbox`
 2. Clear Monty REPL
 3. Replay all `self.history` entries on container via `_replay_history()`. Includes a callback for progress tracking and an estimation of time required for replay.
 4. Continue executing on container
+
+Use `sandbox.convert(SandboxType.CONTAINER)` or `sandbox.convert(SandboxType.MONTY, force=True)`
+to switch backends explicitly.
 
 ### Daemon protocol (`container/daemon.py`)
 
@@ -117,8 +121,7 @@ Runs as `docker exec -i <container> python3 /sandbox/relay.py`. Reads JSON from 
 
 ## Important Gotchas
 
-- **Monty async limitation**: `feed_run_async` does not support `mount` (directory mounts). Only the OS access layer is used in async mode.
-- **Monty repl limits**: `ResourceLimits` are set at construction and immutable. To change limits, the REPL is recreated via `dump()`/`load()` to preserve state.
+- **Monty session limits**: `ResourceLimits` are set at session checkout time and immutable per session. To change limits, the session is closed and a new one is checked out from the pool via `dump_session()`/`load_session()`.
 - **Container restarts**: Toggling read-only mode restarts the container with different mount flags, then replays history.
 - **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent).
 - **`--userns=keep-id`**: Applied only for podman, not Docker (fixes volume write permissions with rootless podman).
@@ -187,6 +190,7 @@ See `openspec/specs/` for structured design documentation:
 
 # Coding conventions
 - Use Conventional Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
+- Use Google-Style docstrings on all public and private methods or functions. When refering to variables, methods, or attribute names in the docstring, surround them with single backticks, like this: `method_name`. Do not use double backticks.
 - Break up large changes into smaller, logically grouped commits
 - Use stacked PRs to make reviews simpler, ensuring that each set of changes functions on its own. You can use the `gh stack` CLI to assist with stacked PRs:
 

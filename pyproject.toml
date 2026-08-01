@@ -1,13 +1,14 @@
 [project]
 name = "backyard"
-version = "0.2.0"
+version = "0.3.0"
 description = "Fast Python sandboxes for AI agents."
 readme = "README.md"
 authors = [{ name = "Ryan Parker" }]
 requires-python = ">=3.13"
 dependencies = [
-    # Minimal Python interpreter for sandboxes, written in Rust
-    "pydantic-monty>=0.0.18",
+    # Minimal Python interpreter for sandboxes, written in Rust.
+    # Lower bound becaused the API changed significantly in v0.0.19.
+    "pydantic-monty>=0.0.19",
 ]
 
 [project.urls]
@@ -21,13 +22,13 @@ dev = [
     "pytest>=9.0.2",
     # pytest-asyncio provides support for testing async code
     "pytest-asyncio>=1.4.0",
-    # pytest-cov provides a report showing which functions lack unit tests
+    # pytest-cov shows which code blocks lack unit tests
     "pytest-cov>=7.1.0",
     # ruff handles linting and formatting
     "ruff>=0.15.5",
     # textual-dev provides development tools for the Textual TUI
     "textual-dev>=1.8.0",
-    # ty provides type checking
+    # ty is the typer checker
     "ty>=0.0.30",
     # zensical builds the documentation site
     "zensical>=0.0.50",

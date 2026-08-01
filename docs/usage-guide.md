@@ -13,7 +13,7 @@ Backyard provides two backends that both maintain persistent state across code e
 | Monty | Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | limited set of stdlib modules (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`), basic Python syntax (variables, functions, loops, etc.), any arbitrary Python function via `external_functions` |
 | Container | Out-of-process (Docker/Podman) | Resource limits (CPU, memory, timeout), opt-in filesystem mounting | ~500ms per call | Any Python package, any feature |
 
-The `Sandbox` class starts with Monty by default and transparently upgrades to a container when the code requires features Monty cannot provide, automatically restoring state by replaying code-execution history.
+The `Sandbox` class starts with Monty by default and transparently converts to a container when the code requires features Monty cannot provide, automatically restoring state by replaying code-execution history.
 
 ## Configuration
 
@@ -30,9 +30,7 @@ sandbox = Sandbox(
     enable_package_cache=True,  # Cache PyPI downloads (container only)
     tmpfs_size_mb=16,  # Size of in-memory tmpfs for /tmp (container only, 0 to disable)
     workspace=["/path/to/dir"],  # Directories and/or files to mount
-    track_file_changes=True,  # Track file additions/modifications/deletions -- useful for implementing "undo" operations
-    require_container=False,  # If True, skip Monty, start with container directly
-    allow_upgrade_to_container=True,  # Auto-upgrade on incompatible code; set to False to pin to the Monty sandbox
+    sandbox_type="auto",  # "auto" (default), "container", or "monty"
     readonly=False,  # If True, start in read-only mode.
 )
 ```
@@ -187,21 +185,23 @@ Files and directories are mounted at `/sandbox/<name>` inside the sandbox.
 
 ### File change tracking
 
+File changes are automatically tracked when workspace directories are configured:
+
 ```python
-sandbox = Sandbox(
-    workspace=[Path("/home/user/project")],
-    track_file_changes=True,
-)
+sandbox = Sandbox(workspace=[Path("/home/user/project")])
 
 result = sandbox.run("""
 with open('new_file.txt', 'w') as f:
     f.write('created by sandbox')
 """)
 
-if result.file_changes:
+if result.file_changes and result.file_changes.has_changes:
     print(f"Added: {result.file_changes.added}")
     print(f"Modified: {result.file_changes.modified}")
     print(f"Deleted: {result.file_changes.deleted}")
+    # Timestamps for each change:
+    for change in result.file_changes.all_changes:
+        print(f"  {change.change_type}: {change.path} at {change.timestamp}")
 ```
 
 ### Ignored directories
@@ -261,29 +261,35 @@ if sandbox.ping():
     print("Sandbox is responsive")
 ```
 
-## Upgrade path
+## Converting between backends
 
-The automatic upgrade from Monty to Container replays all previous successful code executions to restore state:
+The automatic conversion from Monty to Container replays all previous successful code executions to restore state:
 
 ```python
 sandbox.run("x = 42")
-sandbox.run("import numpy")  # Triggers upgrade to container
+sandbox.run("import numpy")  # Triggers conversion to container (in auto mode)
 sandbox.run("x + 1")  # x=42 is preserved from Monty session
 ```
 
-You can also control upgrade behavior:
+You can also control conversion behavior:
 
 ```python
-# Prevent upgrade (raises SandboxNotSupportedError on incompatible code)
-sandbox = Sandbox(allow_upgrade_to_container=False)
+# Use Monty only (raises SandboxNotSupportedError on incompatible code)
+sandbox = Sandbox(sandbox_type="monty")
 
-# Force container from the start
-sandbox = Sandbox(require_container=True)
+# Use container from the start
+sandbox = Sandbox(sandbox_type="container")
+
+# Convert an existing session
+sandbox.convert(SandboxType.CONTAINER)
+sandbox.convert(SandboxType.MONTY, force=True)  # Clears incompatible history
 ```
 
-### Tracking upgrade progress
+**Note**: When `sandbox_type="auto"`, the sandbox converts to a container if it encounters unsupported code, but only if no file changes have been made. If file changes exist, it raises a `SandboxNotSupportedError` suggesting a fresh session.
 
-When upgrading to a container with long replay histories, you can monitor progress via `progress_callback`. The callback receives `(current_step, total_steps, execution_result, phase)`:
+### Tracking conversion progress
+
+When converting to a container with long replay histories, you can monitor progress via `progress_callback`. The callback receives `(current_step, total_steps, execution_result, phase)`:
 
 ```python
 from backyard import Sandbox
@@ -329,7 +335,7 @@ try:
         print(f"  memory_limit_hit: {result.memory_limit_hit}")
 except SandboxNotSupportedError as e:
     print(f"Code incompatible with Monty: {e}")
-    print("Either modify the code or enable container upgrade")
+    print("Either modify the code or use sandbox.convert(SandboxType.CONTAINER)")
 except SandboxPermissionError as e:
     print(f"Write denied: {e}")
     print("Call sandbox.grant_write_access() first")

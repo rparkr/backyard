@@ -73,7 +73,7 @@ class SandboxSidebar(Widget):
         self._max_cpus: float = 1.0
         self._workspace: list[Path] = []
         self._is_readonly: bool = False
-        self._file_changes_text: str = "Disabled"
+        self._file_changes_text: str = ""
 
     def compose(self):
         with Vertical(id="sidebar-content"):

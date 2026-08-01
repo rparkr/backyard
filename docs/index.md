@@ -1,3 +1,11 @@
+<div style="text-align: center">
+
+<img
+    alt="A logo with the word 'backyard' and an drawing of a sandbox with a shovel in it"
+    src="assets/backyard-logo.svg">
+
+</div>
+
 # Backyard
 
 Fast Python sandboxes for AI agents.
@@ -7,12 +15,12 @@ Backyard provides secure, stateful Python code execution via two backends:
 - **MontySandbox** — High-performance sandbox using [`pydantic-monty`](https://github.com/pydantic/monty), a minimalistic Python interpreter written in Rust.
 - **ContainerSandbox** — Full-featured container-based sandbox using [Podman](https://podman.io/) or Docker, supporting all Python features including third-party package installation via `uv`.
 
-The unified `Sandbox` entrypoint auto-routes code to Monty for compatible code and transparently upgrades to a container when unsupported features are detected (e.g., third-party imports, class definitions, and many standard library modules).
+The unified `Sandbox` entrypoint auto-routes code to Monty for compatible code and transparently converts to a container when unsupported features are detected (e.g., third-party imports, class definitions, and many standard library modules).
 
 ## Features
 
 - **Stateful execution** — Variables persist across code blocks (like a Jupyter notebook)
-- **Auto-routing** — Starts with Monty for performance, transparently upgrades to a container when needed
+- **Auto-routing** — Starts with Monty for performance, transparently converts to a container when needed
 - **Package management** — Automatic dependency detection and installation via `uv` (container-based sandbox only)
 - **Read-only mode** — Dynamic permission switching for AI agent safety
 - **File change tracking** — Detect files created, modified, or deleted during execution
@@ -35,7 +43,7 @@ with Sandbox() as sb:
     result = sb.run("x + 1")
     print(result.result)  # 257
 
-    # Auto-upgrades to container for full Python experience
+    # Auto-converts to container for full Python experience
     result = sb.run("import numpy; numpy.__version__")
     print(result.stdout)
 ```

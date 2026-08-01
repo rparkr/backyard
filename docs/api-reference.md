@@ -2,7 +2,7 @@
 
 ## `Sandbox`
 
-The unified entrypoint that auto-routes code between Monty and Container backends.
+The unified entrypoint that routes code between Monty and Container backends.
 
 ```python
 class Sandbox:
@@ -16,10 +16,9 @@ class Sandbox:
         tmpfs_size_mb: int | None = None,
         image_name: str | None = None,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool | None = None,
-        require_container: bool | None = None,
-        allow_upgrade_to_container: bool | None = None,
+        sandbox_type: SandboxType | str | None = None,
         readonly: bool | None = None,
+        max_output_bytes: int | None = None,
         progress_callback: ReplayProgressCallback | None = None,
     )
 ```
@@ -38,10 +37,9 @@ All parameters can be set via `BACKYARD_*` environment variables, which take eff
 | `tmpfs_size_mb` | `16` | Container | Size (MB) of in-memory tmpfs for `/tmp` inside container. Set to `0` to disable. |
 | `image_name` | `None` | Container | Container image name (default: `backyard-sandbox`) |
 | `workspace` | `None` | Both | Paths to mount into sandbox |
-| `track_file_changes` | `False` | Both | File change tracking |
-| `require_container` | `False` | Routing | Skip Monty entirely |
-| `allow_upgrade_to_container` | `True` | Routing | Auto-upgrade on incompatible code |
+| `sandbox_type` | `"auto"` | Routing | Backend selection: `"auto"` (Monty, converts to container when needed), `"container"` (container from start), or `"monty"` (Monty only) |
 | `readonly` | `False` | Both | Read-only mounts |
+| `max_output_bytes` | `10 MiB` | Container | Maximum bytes for serialized output before truncation |
 | `progress_callback` | `None` | Both | Callback invoked during history replay `(current, total, execution, phase)` |
 
 ### Methods
@@ -55,8 +53,10 @@ All parameters can be set via `BACKYARD_*` environment variables, which take eff
 | `ping()` | Check if sandbox backend is responsive |
 | `close()` | Release all container resources |
 | `close_async()` | Async version of close |
-| `upgrade_to_container()` | Manually upgrade to container (replays history) |
-| `upgrade_to_container_async()` | Async version of upgrade |
+| `convert(target, *, force=False)` | Convert between backends (Monty, Container, or Auto) |
+| `convert_async(target, *, force=False)` | Async version of convert |
+| `install_packages(packages)` | Install PyPI packages (container required) |
+| `install_packages_async(packages)` | Async version of install_packages |
 | `grant_write_access()` | Switch to read-write mode |
 | `revoke_write_access()` | Switch to read-only mode |
 | `grant_write_access_async()` | Async version |
@@ -68,6 +68,7 @@ All parameters can be set via `BACKYARD_*` environment variables, which take eff
 | Property | Type | Description |
 |----------|------|-------------|
 | `active_sandbox_type` | `SandboxType \| None` | Current backend in use |
+| `sandbox_type` | `SandboxType` | Configured backend selection strategy (`AUTO`, `MONTY`, or `CONTAINER`) |
 | `history` | `list[SandboxExecution]` | Successful execution history |
 | `readonly` | `bool` | Whether read-only mode is active |
 | `monty` | `MontySandbox \| None` | Monty backend instance |
@@ -95,12 +96,10 @@ Python sandbox using [`pydantic-monty`](https://github.com/pydantic/monty), a mi
 class MontySandbox:
     def __init__(
         self,
-        max_allocations: int | None = None,
         max_duration_sec: float | None = 10.0,
         max_memory_mb: int | None = 64,
         max_recursion_depth: int | None = 1_000,
         workspace: list[Path] | None = None,
-        track_file_changes: bool = False,
         readonly: bool = False,
     )
 ```
@@ -111,7 +110,7 @@ class MontySandbox:
 |--------|-------------|
 | `run(code, **kwargs)` | Execute code synchronously |
 | `run_async(code, **kwargs)` | Execute code asynchronously |
-| `clear()` | Reset the REPL, discard state |
+| `clear()` | Reset the session, discard execution state |
 | `grant_write_access()` | Switch to read-write mode |
 | `revoke_write_access()` | Switch to read-only mode |
 
@@ -145,9 +144,9 @@ class ContainerSandbox:
         enable_package_cache: bool | None = False,
         image_name: str | None = None,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool = False,
         readonly: bool = False,
         tmpfs_size_mb: int = 16,
+        max_output_bytes: int = 10 * 1024 * 1024,
     )
 ```
 
@@ -157,6 +156,8 @@ class ContainerSandbox:
 |--------|-------------|
 | `run(code, **kwargs)` | Execute code synchronously |
 | `run_async(code, **kwargs)` | Execute code asynchronously |
+| `install_packages(packages)` | Install PyPI packages synchronously |
+| `install_packages_async(packages)` | Install PyPI packages asynchronously |
 | `ping()` | Check if daemon is responsive |
 | `reset_session()` | Reset daemon namespaces |
 | `close()` | Stop and remove container |
@@ -214,6 +215,10 @@ class SandboxExecution:
     def failed(self) -> bool: ...
 ```
 
+### Notes
+
+- `__repr__` stringifies `datetime` attributes (e.g. `start_time` appears as `"2026-07-25 14:35:07.284"`).
+
 ### Computed properties
 
 - `success` — True if `exit_code==0`, `not timed_out`, `not memory_limit_hit`, `no errors`, `is_valid_python`
@@ -257,10 +262,8 @@ class SandboxConfig:
     enable_package_cache: bool | None = False  # Container only
     tmpfs_size_mb: int = 16  # Container only
     image_name: str | None = None  # Container only
-    max_allocations: int | None = None  # Monty only
     max_recursion_depth: int | None = 1_000  # Monty only
     workspace: list[Path | str] | None = None
-    track_file_changes: bool = False
 ```
 
 ---
@@ -275,6 +278,38 @@ class FileChanges:
     added: list[Path]
     modified: list[Path]
     deleted: list[Path]
+    all_changes: list[FileChange]
+
+    @property
+    def has_changes(self) -> bool: ...
+```
+
+---
+
+## `FileChange`
+
+A single file change detected during execution.
+
+```python
+@dataclass
+class FileChange:
+    path: Path
+    timestamp: datetime.datetime
+    change_type: str  # "added", "modified", or "deleted"
+```
+
+---
+
+## `InstallResult`
+
+Result of a package installation request.
+
+```python
+@dataclass
+class InstallResult:
+    success: bool
+    output: str = ""
+    error: str | None = None
 ```
 
 ---

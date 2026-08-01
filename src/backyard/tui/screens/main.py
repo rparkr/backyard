@@ -13,7 +13,7 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, VerticalScroll
 from textual.widgets import Static
 from textual.widget import Widget
-from backyard.types import FileChanges
+from backyard.types import FileChanges, SandboxExecution
 
 from backyard.tui.widgets.cell import Cell
 from backyard.tui.widgets.sidebar import SandboxSidebar
@@ -81,9 +81,7 @@ class MainScreen(Widget):
                 if execution.duration_sec:
                     app.last_duration = execution.duration_sec
 
-                file_changes_text = self._format_file_changes(
-                    execution.file_changes, sm.track_file_changes
-                )
+                file_changes_text = self._format_file_changes(sm.history)
 
                 sidebar = self.query_one("#sidebar", SandboxSidebar)
                 sidebar.update(
@@ -120,21 +118,21 @@ class MainScreen(Widget):
 
         self._execution_task = asyncio.create_task(run())
 
-    def _format_file_changes(
-        self, file_changes: FileChanges | None, tracking_enabled: bool
-    ) -> str:
-        if not tracking_enabled:
-            return "Disabled"
-        if file_changes is None:
-            return "No changes"
+    def _format_file_changes(self, history: list[SandboxExecution]) -> str:
+        changes_list = [e.file_changes for e in history if e.file_changes is not None]
+        if not changes_list:
+            return ""
+        merged = FileChanges.merge(changes_list)
+        if not merged.has_changes:
+            return ""
         parts: list[str] = []
-        for f in file_changes.added:
+        for f in merged.added:
             parts.append(f"[green]+ {f}[/green]")
-        for f in file_changes.modified:
+        for f in merged.modified:
             parts.append(f"[yellow]~ {f}[/yellow]")
-        for f in file_changes.deleted:
+        for f in merged.deleted:
             parts.append(f"[red]- {f}[/red]")
-        return "\n".join(parts) if parts else "No changes"
+        return "\n".join(parts)
 
     def toggle_sidebar(self) -> None:
         sidebar = self.query_one("#sidebar", SandboxSidebar)
@@ -192,5 +190,5 @@ class MainScreen(Widget):
         sidebar.update(
             total_cells=0,
             last_duration=0.0,
-            file_changes_text="Disabled",
+            file_changes_text="",
         )
