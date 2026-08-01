@@ -1,9 +1,16 @@
-"""Unified sandbox that auto-routes code to Monty and transparently upgrades to a container.
+"""Unified sandbox that routes code between Monty and Container backends.
 
 `Sandbox` is the primary entrypoint for the backyard library. It delegates
-to `MontySandbox` for fast execution and automatically upgrades to `ContainerSandbox`
+to `MontySandbox` for fast execution and converts to `ContainerSandbox`
 when the code requires features Monty does not support (third-party imports, class
 definitions, `del` statements, etc.).
+
+The `sandbox_type` parameter controls the routing behavior:
+
+- `"auto"` (default): starts with Monty, converts to container when needed.
+- `"container"`: starts with the container directly.
+- `"monty"`: uses Monty only, raising `SandboxNotSupportedError` on
+  unsupported code. Use `convert(SandboxType.CONTAINER)` to switch.
 
 Usage:
     >>> from backyard import Sandbox
@@ -30,6 +37,7 @@ from backyard.container_sandbox import ContainerSandbox
 from backyard.monty_sandbox import MontySandbox
 from backyard.errors import SandboxNotSupportedError
 from backyard.types import (
+    InstallResult,
     SandboxExecution,
     SandboxType,
 )
@@ -109,11 +117,13 @@ class MontyCompatibility:
 class Sandbox:
     """Unified stateful sandbox combining MontySandbox and ContainerSandbox.
 
-    By default starts with MontySandbox and transparently upgrades to ContainerSandbox
+    By default starts with MontySandbox and transparently converts to ContainerSandbox
     when code requires features Monty does not support (classes, third-party imports, etc.).
 
-    Set `require_container=True` to start with ContainerSandbox directly (skips Monty entirely).
-    Set `allow_upgrade_to_container=False` to raise an error on incompatible code.
+    The `sandbox_type` parameter controls routing:
+    - `"auto"`: starts with Monty, converts to container when needed.
+    - `"container"`: starts with the container directly (skips Monty).
+    - `"monty"`: Monty-only; raises error on incompatible code.
     """
 
     def __init__(
@@ -126,17 +136,17 @@ class Sandbox:
         tmpfs_size_mb: int | None = None,
         image_name: str | None = None,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool | None = None,
-        require_container: bool | None = None,
-        allow_upgrade_to_container: bool | None = None,
+        sandbox_type: SandboxType | str | None = None,
         readonly: bool | None = None,
+        max_output_bytes: int | None = None,
         progress_callback: ReplayProgressCallback | None = None,
     ) -> None:
         """Initialize the unified sandbox.
 
-        By default starts with `MontySandbox` and transparently upgrades
+        By default starts with `MontySandbox` and transparently converts
         to `ContainerSandbox` when code requires features Monty does not
-        support. Set `require_container=True` to start with the container directly.
+        support. Set `sandbox_type="container"` to start with the container
+        directly.
 
         All parameters can be set via `BACKYARD_*` environment variables,
         which take effect when the corresponding argument is not passed.
@@ -159,14 +169,13 @@ class Sandbox:
             image_name: Container image name (container only).
                 Defaults to `BACKYARD_IMAGE_NAME` or `None`.
             workspace: Directories/files to mount into the sandbox.
-            track_file_changes: Enable file change tracking across calls.
-                Defaults to False (or `BACKYARD_TRACK_FILE_CHANGES`).
-            require_container: Skip Monty and start with the container directly.
-                Defaults to False (or `BACKYARD_REQUIRE_CONTAINER`).
-            allow_upgrade_to_container: Allow transparent upgrade to the container.
-                Defaults to True (or `BACKYARD_ALLOW_UPGRADE_TO_CONTAINER`).
+            sandbox_type: Sandbox backend selection. One of `"auto"`,
+                `"monty"`, or `"container"`. Defaults to `"auto"`
+                (or `BACKYARD_SANDBOX_TYPE`).
             readonly: Start in read-only mode (no filesystem writes).
                 Defaults to False (or `BACKYARD_READONLY`).
+            max_output_bytes: Maximum bytes for JSON-serialized output before
+                truncation. Defaults to 10 MiB (or `BACKYARD_MAX_OUTPUT_BYTES`).
             progress_callback: Optional callback invoked before and after each
                 history replay step. Receives `(current, total, execution, phase)`.
 
@@ -174,6 +183,8 @@ class Sandbox:
             >>> sb = Sandbox(max_duration_sec=30.0, readonly=True)
             >>> result = sb.run("print('hello')")
         """
+        from backyard.utils.config import env_str_enum
+
         # Resolve each parameter: explicit argument → env var → hard-coded default.
         max_duration_sec = _resolve_param(
             max_duration_sec, env_float("MAX_DURATION_SEC", 10.0)
@@ -187,24 +198,25 @@ class Sandbox:
             enable_package_cache, env_bool("ENABLE_PACKAGE_CACHE", False)
         )
         image_name = image_name or os.environ.get("BACKYARD_IMAGE_NAME")
-        track_file_changes = _resolve_param(
-            track_file_changes, env_bool("TRACK_FILE_CHANGES", False)
-        )
-        require_container = _resolve_param(
-            require_container, env_bool("REQUIRE_CONTAINER", False)
-        )
-        allow_upgrade_to_container = _resolve_param(
-            allow_upgrade_to_container,
-            env_bool("ALLOW_UPGRADE_TO_CONTAINER", True),
-        )
         readonly = _resolve_param(readonly, env_bool("READONLY", False))
+        max_output_bytes = _resolve_param(
+            max_output_bytes, env_int("MAX_OUTPUT_BYTES", 10 * 1024 * 1024)
+        )
 
-        self._require_container = require_container
-        self.allow_upgrade_to_container = allow_upgrade_to_container
+        if sandbox_type is None:
+            raw = env_str_enum(
+                "SANDBOX_TYPE", "auto", frozenset({"auto", "monty", "container"})
+            )
+            sandbox_type = SandboxType(raw)
+        elif isinstance(sandbox_type, str):
+            sandbox_type = SandboxType(sandbox_type)
+
+        self._sandbox_type: SandboxType = sandbox_type
+        self._target_type: SandboxType = sandbox_type
         self._active_type: SandboxType | None = None
         self._workspace = [Path(p) for p in (workspace or [])]
-        self.track_file_changes = track_file_changes
         self._readonly = readonly
+        self.max_output_bytes = max_output_bytes
         self.progress_callback = progress_callback
 
         # Separate config dicts per backend since each accepts a different
@@ -219,19 +231,18 @@ class Sandbox:
             "tmpfs_size_mb": tmpfs_size_mb,
             "image_name": image_name,
             "workspace": self._workspace,
-            "track_file_changes": self.track_file_changes,
             "readonly": readonly,
+            "max_output_bytes": max_output_bytes,
         }
 
         self._monty_config: dict[str, Any] = {
             "max_duration_sec": max_duration_sec,
             "max_memory_mb": max_memory_mb,
             "workspace": self._workspace,
-            "track_file_changes": self.track_file_changes,
             "readonly": readonly,
         }
 
-        if require_container:
+        if sandbox_type == SandboxType.CONTAINER:
             self.monty: MontySandbox | None = None
             self.container: ContainerSandbox | None = ContainerSandbox(
                 **self._container_config
@@ -254,9 +265,7 @@ class Sandbox:
             f"enable_package_cache={self.enable_package_cache}, "
             f"image_name={self.image_name!r}, "
             f"workspace={self.workspace}, "
-            f"track_file_changes={self.track_file_changes}, "
-            f"require_container={self._require_container!r}, "
-            f"allow_upgrade_to_container={self.allow_upgrade_to_container}, "
+            f"sandbox_type={self._sandbox_type!r}, "
             f"readonly={self._readonly!r}"
         )
 
@@ -379,6 +388,15 @@ class Sandbox:
     def readonly(self, value: bool) -> None:
         self._apply_readonly_state(value)
 
+    @property
+    def sandbox_type(self) -> SandboxType:
+        """The sandbox backend selection strategy.
+
+        Returns the configured `SandboxType` (`AUTO`, `MONTY`,
+        or `CONTAINER`). Use :meth:`convert` to change the backend.
+        """
+        return self._sandbox_type
+
     # ── Lifecycle ────────────────────────────────────────────────────────────
 
     def clear(self) -> None:
@@ -392,7 +410,7 @@ class Sandbox:
             self.container.close()
 
     def reset_session(self) -> None:
-        """Lightweight reset that clears history/type/REPL but preserves the running container."""
+        """Lightweight reset that clears history/type/session but preserves the running container."""
         self.history.clear()
         self._active_type = None
         self._monty_needs_replay = False
@@ -428,7 +446,199 @@ class Sandbox:
         if cpus is not None:
             self.max_cpus = cpus
 
-    # ── Upgrade ──────────────────────────────────────────────────────────────
+    # ── Conversion ────────────────────────────────────────────────────────────
+
+    def _has_file_changes(self) -> bool:
+        """Check whether any file changes exist in the current session."""
+        return any(
+            e.file_changes is not None and e.file_changes.has_changes
+            for e in self.history
+        )
+
+    def _convert_to_container(self) -> None:
+        """Convert the current session to a container sandbox, replaying history."""
+        if self._active_type == SandboxType.CONTAINER:
+            return
+        logger.info("Converting sandbox to container-backed environment...")
+        container = self._get_container()
+        self._active_type = SandboxType.CONTAINER
+        if self.monty:
+            self.monty.clear()
+        self.history = run_sync(
+            self._replay_history(container.run_async, log_label="Container")
+        )
+
+    async def _convert_to_container_async(self) -> None:
+        """Asynchronously convert the current session to a container, replaying history."""
+        if self._active_type == SandboxType.CONTAINER:
+            return
+        logger.info(
+            "Converting sandbox asynchronously to container-backed environment..."
+        )
+        container = self._get_container()
+        self._active_type = SandboxType.CONTAINER
+        if self.monty:
+            self.monty.clear()
+        self.history = await self._replay_history(
+            container.run_async, log_label="Container"
+        )
+
+    def convert(self, target: SandboxType | str, *, force: bool = False) -> None:
+        """Convert the sandbox between backends.
+
+        Args:
+            target: Target backend — `SandboxType.MONTY`,
+                `SandboxType.CONTAINER`, or `SandboxType.AUTO`.
+            force: If True and converting to Monty, clears incompatible
+                history automatically instead of raising an error.
+
+        Raises:
+            SandboxNotSupportedError: If converting to Monty and history
+                contains code incompatible with Monty (unless `force=True`).
+        """
+        if isinstance(target, str):
+            target = SandboxType(target)
+
+        if target == self._active_type:
+            return
+
+        if target == SandboxType.CONTAINER:
+            self._convert_to_container()
+            self._sandbox_type = SandboxType.CONTAINER
+        elif target == SandboxType.MONTY:
+            self._convert_to_monty(force=force)
+            self._sandbox_type = SandboxType.MONTY
+        elif target == SandboxType.AUTO:
+            if self._active_type == SandboxType.CONTAINER:
+                return
+            self._sandbox_type = SandboxType.AUTO
+
+    async def convert_async(
+        self, target: SandboxType | str, *, force: bool = False
+    ) -> None:
+        """Async version of :meth:`convert`."""
+        if isinstance(target, str):
+            target = SandboxType(target)
+
+        if target == self._active_type:
+            return
+
+        if target == SandboxType.CONTAINER:
+            await self._convert_to_container_async()
+            self._sandbox_type = SandboxType.CONTAINER
+        elif target == SandboxType.MONTY:
+            await self._convert_to_monty_async(force=force)
+            self._sandbox_type = SandboxType.MONTY
+        elif target == SandboxType.AUTO:
+            if self._active_type == SandboxType.CONTAINER:
+                return
+            self._sandbox_type = SandboxType.AUTO
+
+    # ── Package installation ──────────────────────────────────────────────────
+
+    def install_packages(self, packages: list[str]) -> InstallResult:
+        """Install PyPI packages in the sandbox.
+
+        If the sandbox is currently using Monty, raises an error with
+        a suggestion to convert to the container backend first.
+
+        Args:
+            packages: List of PyPI package names to install.
+
+        Returns:
+            An `InstallResult` with success status and output.
+
+        Raises:
+            SandboxNotSupportedError: If the Monty backend is active.
+                Call `convert(SandboxType.CONTAINER)` first.
+        """
+        if self._active_type != SandboxType.CONTAINER:
+            raise SandboxNotSupportedError(
+                "Package installation requires the container-backed sandbox. "
+                "Use `.convert(SandboxType.CONTAINER)` to switch to the container."
+            )
+        container = self._get_container()
+        return container.install_packages(packages)
+
+    async def install_packages_async(self, packages: list[str]) -> InstallResult:
+        """Async version of :meth:`install_packages`."""
+        if self._active_type != SandboxType.CONTAINER:
+            raise SandboxNotSupportedError(
+                "Package installation requires the container-backed sandbox. "
+                "Use `.convert(SandboxType.CONTAINER)` to switch to the container."
+            )
+        container = self._get_container()
+        return await container.install_packages_async(packages)
+
+    def _check_monty_compatibility(self) -> str | None:
+        """Check if all history entries are Monty-compatible.
+
+        Returns:
+            A reason string if incompatible, or `None` if all entries
+            are compatible with Monty.
+        """
+        for entry in self.history:
+            if entry.inputs and entry.inputs.code:
+                compat = self._can_run_in_monty(entry.inputs.code)
+                if not compat.is_compatible:
+                    return (
+                        f"History contains code incompatible with Monty: {compat.reason}. "
+                        "Pass `force=True` to convert() to clear history and continue."
+                    )
+        return None
+
+    def _convert_to_monty(self, *, force: bool = False) -> None:
+        """Convert the current session to a Monty sandbox.
+
+        Args:
+            force: If True, clears incompatible history automatically.
+        """
+        if self._active_type == SandboxType.MONTY:
+            return
+
+        reason = self._check_monty_compatibility()
+        if reason:
+            if force:
+                self.clear()
+                logger.info("Cleared incompatible history for Monty conversion.")
+            else:
+                raise SandboxNotSupportedError(reason)
+
+        logger.info("Converting sandbox to Monty-backed environment...")
+        if self.monty is None:
+            self.monty = MontySandbox(**self._monty_config)
+        if self.container:
+            self.container.close()
+            self.container = None
+        self._active_type = SandboxType.MONTY
+        if self.history:
+            self.history = run_sync(
+                self._replay_history(self.monty.run_async, log_label="Monty")
+            )
+
+    async def _convert_to_monty_async(self, *, force: bool = False) -> None:
+        """Async version of :meth:`_convert_to_monty`."""
+        if self._active_type == SandboxType.MONTY:
+            return
+
+        reason = self._check_monty_compatibility()
+        if reason:
+            if force:
+                self.clear()
+            else:
+                raise SandboxNotSupportedError(reason)
+
+        logger.info("Converting sandbox to Monty-backed environment...")
+        if self.monty is None:
+            self.monty = MontySandbox(**self._monty_config)
+        if self.container:
+            await self.container.close_async()
+            self.container = None
+        self._active_type = SandboxType.MONTY
+        if self.history:
+            self.history = await self._replay_history(
+                self.monty.run_async, log_label="Monty"
+            )
 
     def _build_replay_kwargs(self, exec_result: SandboxExecution) -> dict[str, Any]:
         """Extract replay kwargs from a previous SandboxExecution."""
@@ -518,34 +728,6 @@ class Sandbox:
 
         return new_history
 
-    def upgrade_to_container(self) -> None:
-        """Upgrade the current session to a container sandbox, replaying history to restore state."""
-        if self._active_type == SandboxType.CONTAINER:
-            return
-        logger.info("Upgrading sandbox to container-backed environment...")
-        container = self._get_container()
-        self._active_type = SandboxType.CONTAINER
-        if self.monty:
-            self.monty.clear()
-        self.history = run_sync(
-            self._replay_history(container.run_async, log_label="Container")
-        )
-
-    async def upgrade_to_container_async(self) -> None:
-        """Asynchronously upgrade the current session to a container, replaying history."""
-        if self._active_type == SandboxType.CONTAINER:
-            return
-        logger.info(
-            "Upgrading sandbox asynchronously to container-backed environment..."
-        )
-        container = self._get_container()
-        self._active_type = SandboxType.CONTAINER
-        if self.monty:
-            self.monty.clear()
-        self.history = await self._replay_history(
-            container.run_async, log_label="Container"
-        )
-
     # ── Read-only mode control ──────────────────────────────────────────────
 
     def _apply_readonly_state(self, readonly: bool) -> None:
@@ -615,11 +797,10 @@ class Sandbox:
     def _replay_monty_history(self) -> None:
         """Replay history in Monty after a resource limit change, if needed.
 
-        MontyRepl creates its ResourceLimits at construction time and cannot
-        update them afterward. To apply new limits (e.g. a higher max_duration
-        or max_memory), we must recreate the REPL and replay all prior code
-        blocks to restore session state. This is a workaround that could be
-        eliminated if Monty adds support for live limit updates upstream.
+        `AsyncMontySession` sets resource limits at checkout time and
+        cannot update them afterward. To apply new limits (e.g. max_memory),
+        we close the current session, check out a new one from the pool,
+        and replay all prior code blocks to restore session state.
         """
         if not self._monty_needs_replay or not self.history:
             return
@@ -650,24 +831,29 @@ class Sandbox:
 
         Returns a `(target_type, ast_tree)` tuple. The parsed AST tree is
         passed downstream to avoid re-parsing for dependency detection and
-        async-mode checks. When the result is CONTAINER but the active type
-        was not already CONTAINER, the caller must perform the upgrade.
+        async-mode checks.
+
+        When `sandbox_type` is `"auto"` and code is Monty-incompatible,
+        the caller must check that no file changes exist before converting.
         """
-        if self._require_container:
+        if self._sandbox_type == SandboxType.CONTAINER:
             return SandboxType.CONTAINER, None
         if self._active_type == SandboxType.CONTAINER:
             return SandboxType.CONTAINER, None
+        if self._sandbox_type == SandboxType.MONTY:
+            compatibility = self._can_run_in_monty(code)
+            if not compatibility.is_compatible:
+                raise SandboxNotSupportedError(
+                    f"The code block is incompatible with Monty. Reason: {compatibility.reason}. "
+                    "Use `.convert(SandboxType.CONTAINER)` to switch to the container-backed sandbox "
+                    "for full Python package/feature support."
+                )
+            return SandboxType.MONTY, compatibility.ast_tree
 
+        # sandbox_type is AUTO
         compatibility = self._can_run_in_monty(code)
         if not compatibility.is_compatible:
-            if self.allow_upgrade_to_container:
-                return SandboxType.CONTAINER, compatibility.ast_tree
-            raise SandboxNotSupportedError(
-                f"The code block is incompatible with Monty. Reason: {compatibility.reason}. "
-                "You can modify the code to remove the unsupported features, or upgrade the sandbox "
-                "session to a container (which supports all python packages/features) by calling `.upgrade_to_container()` "
-                "or running with `allow_upgrade_to_container=True`."
-            )
+            return SandboxType.CONTAINER, compatibility.ast_tree
         return SandboxType.MONTY, compatibility.ast_tree
 
     # ── Execution dispatch ──────────────────────────────────────────────────
@@ -755,9 +941,10 @@ class Sandbox:
     ) -> SandboxExecution:
         """Execute Python code in the unified sandbox (single code block).
 
-        Automatically detects whether the code can run in Monty and upgrades
-        to a container transparently if needed (unless `allow_upgrade_to_container`
-        is False).
+        When `sandbox_type` is `"auto"` (the default), automatically
+        detects whether the code can run in Monty and converts to a container
+        transparently if needed. Raises an error if file changes have occurred
+        (conversion would replay history and duplicate side effects).
 
         Args:
             code: Python source code to execute.
@@ -771,7 +958,8 @@ class Sandbox:
 
         Raises:
             SandboxNotSupportedError: If the code is incompatible with Monty
-                and `allow_upgrade_to_container` is False.
+                and `sandbox_type` is `"monty"`, or if an auto-conversion
+                is needed but file changes exist.
 
         Example:
             >>> with Sandbox() as sb:
@@ -784,7 +972,14 @@ class Sandbox:
             target_type == SandboxType.CONTAINER
             and self._active_type != SandboxType.CONTAINER
         ):
-            self.upgrade_to_container()
+            if self._sandbox_type == SandboxType.AUTO and self._has_file_changes():
+                raise SandboxNotSupportedError(
+                    "This code requires the container-backed sandbox, but the current session "
+                    "has file changes that cannot be safely replayed. "
+                    "Start a fresh session with `sandbox.clear()` or use "
+                    '`Sandbox(sandbox_type="container")` from the start.'
+                )
+            self._convert_to_container()
         self._active_type = target_type
         return self._run_on_active_backend(
             code,
@@ -805,6 +1000,10 @@ class Sandbox:
     ) -> SandboxExecution:
         """Asynchronously execute Python code in the unified sandbox (single code block).
 
+        When `sandbox_type` is `"auto"` (the default), automatically
+        detects whether the code can run in Monty and converts to a container
+        transparently if needed.
+
         Args:
             code: Python source code to execute.
             max_duration_sec: Override the per-call time limit.
@@ -813,6 +1012,10 @@ class Sandbox:
 
         Returns:
             A `SandboxExecution` with the result.
+
+        Raises:
+            SandboxNotSupportedError: If auto-conversion is needed but file
+                changes exist.
 
         Example:
             >>> async with Sandbox() as sb:
@@ -825,7 +1028,14 @@ class Sandbox:
             target_type == SandboxType.CONTAINER
             and self._active_type != SandboxType.CONTAINER
         ):
-            await self.upgrade_to_container_async()
+            if self._sandbox_type == SandboxType.AUTO and self._has_file_changes():
+                raise SandboxNotSupportedError(
+                    "This code requires the container-backed sandbox, but the current session "
+                    "has file changes that cannot be safely replayed. "
+                    "Start a fresh session with `await sandbox.clear()` or use "
+                    '`Sandbox(sandbox_type="container")` from the start.'
+                )
+            await self._convert_to_container_async()
         self._active_type = target_type
         return await self._run_on_active_backend_async(
             code,
@@ -892,18 +1102,18 @@ class Sandbox:
     # ── Close ────────────────────────────────────────────────────────────────
 
     def close(self) -> None:
-        """Close both sandboxes, releasing any container resources."""
+        """Close both sandboxes, releasing container and subprocess resources."""
         if self.container:
             self.container.close()
         if self.monty:
-            self.monty.clear()
+            self.monty.close()
 
     async def close_async(self) -> None:
         """Asynchronously close both sandboxes."""
         if self.container:
             await self.container.close_async()
         if self.monty:
-            self.monty.clear()
+            await self.monty.close_async()
 
     def __enter__(self) -> Self:
         return self

@@ -1,5 +1,6 @@
 """Unit tests for the MontySandbox class."""
 
+import asyncio
 import textwrap
 
 from backyard import MontySandbox, SandboxExecution
@@ -70,9 +71,9 @@ class TestMontySandbox:
         assert result.exit_code == 124
 
     def test_allocation_limit(self):
-        """Test allocation limit enforcement."""
-        sandbox = MontySandbox(max_allocations=2)
-        result = sandbox.run("a=[1] * 100\nb=[2] * 100\nc=[3] * 100")
+        """Test memory limit enforcement (replaces removed max_allocations)."""
+        sandbox = MontySandbox(max_memory_mb=1)
+        result = sandbox.run("a=[1] * 100000\nb=[2] * 100000\nc=[3] * 100000")
 
         assert result.failed is True
         assert result.exit_code == 137
@@ -83,7 +84,6 @@ class TestMontySandbox:
         sandbox = MontySandbox(
             max_memory_mb=10,
             max_duration_sec=1,
-            max_allocations=1000,
         )
         result = sandbox.run("print('Test'); 42")
 
@@ -234,3 +234,24 @@ class TestMontySandbox:
 
         assert result.result == 42
         assert result.stdout == "Line 1\nLine 2"
+
+    def test_async_execution_with_mount(self, tmp_path):
+        """Test async code execution with workspace mounts (the original fix motivation)."""
+        d = tmp_path / "workspace"
+        d.mkdir()
+        (d / "data.txt").write_text("hello from mount")
+
+        sandbox = MontySandbox(workspace=[d])
+        code = textwrap.dedent("""\
+            from pathlib import Path
+            text = Path("/sandbox/workspace/data.txt").read_text()
+            print(f"mount says: {text}")
+            len(text)
+        """)
+
+        async def run_async():
+            return await sandbox.run_async(code)
+
+        result = asyncio.run(run_async())
+        assert result.result == len("hello from mount")
+        assert result.stdout == "mount says: hello from mount"

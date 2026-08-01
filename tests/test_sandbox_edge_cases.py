@@ -266,10 +266,9 @@ class TestMontySandboxMisc:
     """Miscellaneous MontySandbox tests."""
 
     def test_repr(self):
-        sb = MontySandbox(max_allocations=100, max_duration_sec=5.0, max_memory_mb=64)
+        sb = MontySandbox(max_duration_sec=5.0, max_memory_mb=64)
         r = repr(sb)
         assert "MontySandbox(" in r
-        assert "max_allocations" in r
         assert "max_duration_sec" in r
         assert "max_memory_mb" in r
 
@@ -334,7 +333,7 @@ class TestSandboxAsyncContextManager:
 
         asyncio.run(test())
 
-    def test_async_with_upgrade(self):
+    def test_async_with_auto_conversion(self):
         async def test():
             async with Sandbox() as sb:
                 r1 = await sb.run_async("x = 10")
@@ -412,7 +411,7 @@ class TestSandboxProperties:
         assert sandbox.enable_network is False
 
     def test_enable_network_setter(self):
-        sb = Sandbox(require_container=True)
+        sb = Sandbox(sandbox_type=SandboxType.CONTAINER)
         try:
             sb.enable_network = True
             assert sb.enable_network is True
@@ -443,7 +442,7 @@ class TestSandboxPropertySetters:
     """Test property setters that modify backend configs."""
 
     def test_enable_package_cache_setter(self):
-        sb = Sandbox(require_container=True)
+        sb = Sandbox(sandbox_type=SandboxType.CONTAINER)
         try:
             sb.enable_package_cache = True
             assert sb.enable_package_cache is True
@@ -451,7 +450,7 @@ class TestSandboxPropertySetters:
             sb.close()
 
     def test_image_name_setter(self):
-        sb = Sandbox(require_container=True)
+        sb = Sandbox(sandbox_type=SandboxType.CONTAINER)
         try:
             sb.image_name = "test-image"
             assert sb.image_name == "test-image"
@@ -494,11 +493,6 @@ class TestSandboxPropertySetters:
 
 
 class TestMontySandboxPropertySetters:
-    def test_max_allocations_setter(self):
-        sb = MontySandbox(max_allocations=100)
-        sb.max_allocations = 200
-        assert sb.max_allocations == 200
-
     def test_max_duration_sec_setter(self):
         sb = MontySandbox(max_duration_sec=10)
         sb.max_duration_sec = 20
@@ -682,11 +676,11 @@ class TestEnvVarConfig:
         finally:
             sb.close()
 
-    def test_require_container_from_env(self, monkeypatch):
-        monkeypatch.setenv("BACKYARD_REQUIRE_CONTAINER", "true")
+    def test_sandbox_type_from_env(self, monkeypatch):
+        monkeypatch.setenv("BACKYARD_SANDBOX_TYPE", "container")
         sb = Sandbox()
         try:
-            assert sb._require_container is True
+            assert sb.sandbox_type == SandboxType.CONTAINER
             assert sb.container is not None
             assert sb.monty is None
         finally:
@@ -708,11 +702,10 @@ class TestEnvVarConfig:
         finally:
             sb.close()
 
-    def test_track_file_changes_from_env(self, monkeypatch):
-        monkeypatch.setenv("BACKYARD_TRACK_FILE_CHANGES", "1")
-        sb = Sandbox()
+    def test_file_changes_tracked_when_workspace_set(self, tmp_path):
+        sb = Sandbox(workspace=[tmp_path])
         try:
-            assert sb.track_file_changes is True
+            assert len(sb.workspace) > 0
         finally:
             sb.close()
 

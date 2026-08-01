@@ -71,6 +71,23 @@ def env_float(name: str, default: float) -> float:
         return default
 
 
+def env_str_enum(name: str, default: str, valid_values: frozenset[str]) -> str:
+    """Read a `BACKYARD_<name>` env var as one of a set of valid string values.
+
+    Args:
+        name: Suffix after `BACKYARD_`.
+        default: Value returned if the env var is not set or invalid.
+        valid_values: Set of acceptable values.
+
+    Returns:
+        The env var value if valid, otherwise *default*.
+    """
+    val = os.environ.get(f"{PREFIX}{name}")
+    if val is None or val.strip().lower() not in valid_values:
+        return default
+    return val.strip().lower()
+
+
 def env_bool(name: str, default: bool) -> bool:
     """Read a `BACKYARD_<name>` env var as a boolean.
 

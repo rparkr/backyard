@@ -45,6 +45,7 @@ from backyard.errors import (
     SandboxTimeoutError,
 )
 from backyard.types import (
+    InstallResult,
     RichOutput,
     SandboxConfig,
     SandboxExecution,
@@ -111,9 +112,9 @@ class ContainerSandbox:
         enable_package_cache: bool | None = False,
         image_name: str | None = None,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool = False,
         readonly: bool = False,
         tmpfs_size_mb: int = 16,
+        max_output_bytes: int = 10 * 1024 * 1024,
     ) -> None:
         """Initialize a container-based sandbox.
 
@@ -130,10 +131,11 @@ class ContainerSandbox:
                 container volume.
             image_name: Container image name. Defaults to `backyard-sandbox`.
             workspace: Directories and files to mount into the container.
-            track_file_changes: Enable file change tracking across calls.
             readonly: Start with read-only mounts.
             tmpfs_size_mb: Size in MB of the in-memory tmpfs for `/tmp`.
                 Defaults to 16. Set to 0 to disable.
+            max_output_bytes: Maximum bytes for serialized output before truncation.
+                Defaults to 10 MiB.
 
         Example:
             >>> sb = ContainerSandbox(max_memory_mb=256)
@@ -148,12 +150,11 @@ class ContainerSandbox:
             tmpfs_size_mb=tmpfs_size_mb,
             image_name=image_name or self.IMAGE_NAME,
             workspace=workspace,
-            track_file_changes=track_file_changes,
         )
 
         self.dockerfile_path = files("backyard").joinpath("container", "Dockerfile")
         self._image_ready = False
-        self._dockerfile_hash: str | None = None
+        self._source_hash: str | None = None
         self._module_mapping = None
 
         self.container_runtime = detect_container_runtime()
@@ -163,11 +164,11 @@ class ContainerSandbox:
         self._relay_proc: async_subprocess.Process | None = None
         self.installed_packages: set[str] = set()
         self._readonly = readonly
+        self.max_output_bytes = max_output_bytes
 
         dirs, input_files = split_workspace_paths(workspace or [])
         self.workspace_dirs: list[Path] = dirs
         self.input_files: list[Path] = input_files
-        self.track_file_changes = track_file_changes
 
         atexit.register(self._cleanup_at_exit)
 
@@ -355,19 +356,21 @@ class ContainerSandbox:
         """Ensure the container image exists and is up to date.
 
         Checks if the image is already available via `images --quiet`.
-        If the image exists, compares the Dockerfile SHA256 stored as an
-        image label against the current Dockerfile. Rebuilds if they differ.
-        If the image doesn't exist, builds it from the project's `Dockerfile`.
+        If the image exists, compares the source-hash label stored on the
+        image against the current contents of every file bundled into the
+        image (`Dockerfile`, `daemon.py`, `relay.py`). Rebuilds if they
+        differ. If the image doesn't exist, builds it from the project's
+        `Dockerfile`.
 
         Raises:
             RuntimeError: If the image build fails.
         """
-        dockerfile_hash = self._get_dockerfile_hash()
+        source_hash = self._get_image_source_hash()
 
-        if self._image_ready and self._dockerfile_hash == dockerfile_hash:
+        if self._image_ready and self._source_hash == source_hash:
             return
 
-        # Check if the image exists and has a matching Dockerfile label
+        # Check if the image exists and has a matching source label
         proc = await asyncio.create_subprocess_exec(
             self.container_runtime,
             "images",
@@ -380,14 +383,14 @@ class ContainerSandbox:
         image_id = stdout.decode().strip()
 
         if image_id:
-            stored_hash = await self._get_image_label("backyard.dockerfile_sha256")
-            if stored_hash == dockerfile_hash:
+            stored_hash = await self._get_image_label("backyard.source_sha256")
+            if stored_hash == source_hash:
                 self._image_ready = True
-                self._dockerfile_hash = dockerfile_hash
+                self._source_hash = source_hash
                 return
             if stored_hash:
                 logger.info(
-                    f"Dockerfile changed, rebuilding image {self.image_name}..."
+                    f"Sandbox source files changed, rebuilding image {self.image_name}..."
                 )
 
         logger.info(f"Building container image {self.image_name}...")
@@ -400,7 +403,7 @@ class ContainerSandbox:
                 "--file",
                 str(df_path),
                 "--label",
-                f"backyard.dockerfile_sha256={dockerfile_hash}",
+                f"backyard.source_sha256={source_hash}",
                 str(df_path.parent),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -412,12 +415,23 @@ class ContainerSandbox:
                     f"{stderr.decode().strip()}"
                 )
         self._image_ready = True
-        self._dockerfile_hash = dockerfile_hash
+        self._source_hash = source_hash
 
-    def _get_dockerfile_hash(self) -> str:
-        """Compute SHA256 hex digest of the Dockerfile."""
+    def _get_image_source_hash(self) -> str:
+        """Compute SHA256 hex digest of all files bundled into the image.
+
+        Includes the `Dockerfile`, `daemon.py`, and `relay.py` so that
+        changes to any of them trigger a rebuild of the container image.
+
+        Returns:
+            SHA256 hex digest of the concatenated file contents.
+        """
+        hasher = hashlib.sha256()
         with as_file(self.dockerfile_path) as df_path:
-            return hashlib.sha256(df_path.read_bytes()).hexdigest()
+            container_dir = df_path.parent
+            for file_name in ("Dockerfile", "daemon.py", "relay.py"):
+                hasher.update((container_dir / file_name).read_bytes())
+        return hasher.hexdigest()
 
     async def _get_image_label(self, key: str) -> str | None:
         """Read a label from the built image metadata."""
@@ -870,6 +884,45 @@ class ContainerSandbox:
 
     # ── Package installation ──────────────────────────────────────────────────
 
+    def install_packages(self, packages: list[str]) -> InstallResult:
+        """Install PyPI packages inside the sandbox synchronously.
+
+        Args:
+            packages: List of PyPI package names to install.
+
+        Returns:
+            An `InstallResult` with success status, output, and error.
+        """
+        return run_sync(self.install_packages_async(packages))
+
+    async def install_packages_async(self, packages: list[str]) -> InstallResult:
+        """Install PyPI packages inside the container asynchronously.
+
+        Args:
+            packages: List of PyPI package names to install.
+
+        Returns:
+            An `InstallResult` with success status, output, and error.
+        """
+        await self._start_container()
+        if not packages:
+            return InstallResult(success=True, output="No packages to install")
+
+        if not self.config.enable_network and not self.config.enable_package_cache:
+            return InstallResult(
+                success=False,
+                error=(
+                    f"Cannot install packages ({', '.join(packages)}): "
+                    "network access and package cache are both disabled. "
+                    "Enable at least one of `enable_network` or `enable_package_cache`."
+                ),
+            )
+
+        success, output = await self._install_packages(packages)
+        if success:
+            self.installed_packages.update(packages)
+        return InstallResult(success=success, output=output)
+
     async def _install_packages(self, packages: list[str]) -> tuple[bool, str]:
         """Install PyPI packages inside the container.
 
@@ -959,7 +1012,7 @@ class ContainerSandbox:
                 if install_success:
                     self.installed_packages.update(new_deps)
 
-        file_tracker = FileChangesTracker(self.workspace_dirs, self.track_file_changes)
+        file_tracker = FileChangesTracker(self.workspace_dirs)
 
         start_time = datetime.datetime.now(datetime.timezone.utc)
         sandbox_input = SandboxInput(
@@ -985,7 +1038,10 @@ class ContainerSandbox:
                 SandboxError(f"Dependency installation failed: {install_output}")
             )
         else:
-            payload: dict[str, Any] = {"code": code}
+            payload: dict[str, Any] = {
+                "code": code,
+                "max_output_bytes": self.max_output_bytes,
+            }
             env_vars = kwargs.pop("env_vars", None)
             if env_vars:
                 payload["env_vars"] = env_vars

@@ -14,6 +14,21 @@ if TYPE_CHECKING:
 from backyard.errors import SandboxError
 
 
+@dataclass
+class InstallResult:
+    """Result of a package installation request.
+
+    Attributes:
+        success: Whether installation succeeded.
+        output: Combined stdout/stderr output from the installation process.
+        error: Error message if installation failed.
+    """
+
+    success: bool
+    output: str = ""
+    error: str | None = None
+
+
 class SandboxType(StrEnum):
     """Represent the type of sandbox used for code execution."""
 
@@ -48,8 +63,6 @@ class SandboxConfig:
             Applies to `ContainerSandbox` only.
         image_name: Name of the container image to use.
             Applies to `ContainerSandbox` only.
-        max_allocations: Maximum number of heap allocations.
-            Applies to `MontySandbox` only.
         max_recursion_depth: Maximum depth of recursion allowed for sandboxed code.
             Applies to `MontySandbox` only.
     """
@@ -65,12 +78,10 @@ class SandboxConfig:
     image_name: str | None = None
 
     # Monty settings only
-    max_allocations: int | None = None
     max_recursion_depth: int | None = 1_000
 
     # Project settings
     workspace: list[Path | str] | None = None
-    track_file_changes: bool = False
 
 
 @dataclass
@@ -128,12 +139,82 @@ class RichOutput:
 
 
 @dataclass
+class FileChange:
+    """A single file change during execution.
+
+    Attributes:
+        path: Path to the file that changed.
+        timestamp: When the change was detected.
+        change_type: Whether the file was added, modified, or deleted.
+    """
+
+    path: Path
+    timestamp: datetime.datetime
+    change_type: str  # "added", "modified", or "deleted"
+
+
+@dataclass
 class FileChanges:
-    """Track files that were created, modified, or deleted during execution."""
+    """Track files that were created, modified, or deleted during execution.
+
+    Attributes:
+        added: Files created during execution.
+        modified: Files modified during execution.
+        deleted: Files deleted during execution.
+        all_changes: Chronological list of all changes with timestamps.
+            Always populated when workspace directories are configured.
+    """
 
     added: list[Path] = field(default_factory=list)
     modified: list[Path] = field(default_factory=list)
     deleted: list[Path] = field(default_factory=list)
+    all_changes: list[FileChange] = field(default_factory=list)
+
+    @property
+    def has_changes(self) -> bool:
+        """Whether any file changes were detected."""
+        return bool(self.added or self.modified or self.deleted)
+
+    @staticmethod
+    def merge(changes_list: list[FileChanges]) -> FileChanges:
+        """Merge multiple FileChanges into one, keeping the latest state per path.
+
+        For paths that appear in multiple FileChanges (e.g. added then modified),
+        the change type from the most recent FileChange wins.
+        """
+        latest: dict[Path, str] = {}
+        all_entries: list[FileChange] = []
+        for fc in changes_list:
+            if fc.all_changes:
+                for entry in fc.all_changes:
+                    all_entries.append(entry)
+                    latest[entry.path] = entry.change_type
+            else:
+                for p in fc.added:
+                    latest[p] = "added"
+                for p in fc.modified:
+                    latest[p] = "modified"
+                for p in fc.deleted:
+                    latest[p] = "deleted"
+        added: list[Path] = []
+        modified: list[Path] = []
+        deleted: list[Path] = []
+        for path, change_type in latest.items():
+            if change_type == "added":
+                added.append(path)
+            elif change_type == "modified":
+                modified.append(path)
+            elif change_type == "deleted":
+                deleted.append(path)
+        seen: set[Path] = set()
+        deduped: list[FileChange] = []
+        for entry in all_entries:
+            if entry.path not in seen:
+                seen.add(entry.path)
+                deduped.append(entry)
+        return FileChanges(
+            added=added, modified=modified, deleted=deleted, all_changes=deduped
+        )
 
 
 @dataclass
@@ -183,6 +264,22 @@ class SandboxExecution:
     memory_limit_hit: bool = False
     inputs: SandboxInput | None = None
     result: Any | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"SandboxExecution("
+            f"success={self.success}, "
+            f"failed={self.failed}, "
+            f"exit_code={self.exit_code}, "
+            f"stdout={self.stdout!r}, "
+            f"stderr={self.stderr!r}, "
+            f"result={self.result!r}, "
+            f"start_time={self.start_time.strftime('%Y-%m-%d %H:%M:%S.%f') if isinstance(self.start_time, datetime.datetime) else self.start_time}, "
+            f"end_time={self.end_time.strftime('%Y-%m-%d %H:%M:%S.%f') if isinstance(self.end_time, datetime.datetime) else self.end_time}, "
+            f"duration_sec={self.duration_sec:.3f}, "
+            f"timed_out={self.timed_out}, "
+            f"memory_limit_hit={self.memory_limit_hit}"
+        )
 
     @property
     def success(self) -> bool:

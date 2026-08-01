@@ -8,7 +8,7 @@ Provides secure, stateful Python code execution via two backends:
     installation via `uv`.
 
 The unified `Sandbox` entrypoint auto-routes code to Monty for
-compatible code and transparently upgrades to a container (Docker/Podman) when unsupported
+compatible code and transparently converts to a container (Docker/Podman) when unsupported
 features are detected (third-party imports, class definitions, etc.).
 
 Usage:
@@ -32,6 +32,9 @@ from backyard.errors import (
 from backyard.monty_sandbox import MontySandbox
 from backyard.sandbox import Sandbox
 from backyard.types import (
+    FileChange,
+    FileChanges,
+    InstallResult,
     SandboxConfig,
     SandboxExecution,
     SandboxInput,
@@ -40,6 +43,9 @@ from backyard.types import (
 
 __all__ = [
     "ContainerSandbox",
+    "FileChange",
+    "FileChanges",
+    "InstallResult",
     "MontySandbox",
     "Sandbox",
     "SandboxConfig",

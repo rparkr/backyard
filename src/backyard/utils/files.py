@@ -10,6 +10,7 @@ Provides:
 
 from __future__ import annotations
 
+import datetime
 import os
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -225,39 +226,58 @@ def get_directory_snapshot(
 def get_file_changes(
     before: dict[Path, tuple[int, float]],
     after: dict[Path, tuple[int, float]],
+    snapshot_time: datetime.datetime | None = None,
 ) -> Any:
     """Compare two directory snapshots and return the differences.
 
     Args:
         before: Snapshot taken before an operation.
         after: Snapshot taken after an operation.
+        snapshot_time: Timestamp to record for all detected changes.
+            Defaults to the current UTC time.
 
     Returns:
         A `backyard.types.FileChanges` instance listing added,
-        modified, and deleted files.
+        modified, and deleted files with timestamps.
     """
-    from backyard.types import FileChanges
+    from backyard.types import FileChange, FileChanges
+
+    if snapshot_time is None:
+        snapshot_time = datetime.datetime.now(datetime.timezone.utc)
 
     added = []
     modified = []
     deleted = []
+    all_changes: list[FileChange] = []
 
     for path, (size, mtime) in after.items():
         if path not in before:
             added.append(path)
+            all_changes.append(
+                FileChange(path=path, timestamp=snapshot_time, change_type="added")
+            )
         else:
             before_size, before_mtime = before[path]
             if size != before_size or mtime != before_mtime:
                 modified.append(path)
+                all_changes.append(
+                    FileChange(
+                        path=path, timestamp=snapshot_time, change_type="modified"
+                    )
+                )
 
     for path in before:
         if path not in after:
             deleted.append(path)
+            all_changes.append(
+                FileChange(path=path, timestamp=snapshot_time, change_type="deleted")
+            )
 
     return FileChanges(
         added=sorted(added),
         modified=sorted(modified),
         deleted=sorted(deleted),
+        all_changes=sorted(all_changes, key=lambda c: c.timestamp),
     )
 
 
@@ -265,54 +285,76 @@ class FileChangesTracker:
     """Track file changes in workspace directories across an execution.
 
     Records a "before" snapshot at construction time and compares it against
-    the current state when `compute` is called.
+    the current state when `compute` is called. Always active when workspace
+    directories are configured.
 
     Attributes:
         workspace_dirs: List of workspace directories being watched.
-        track: Whether file change tracking is enabled.
     """
 
-    def __init__(self, workspace_dirs: list[Path], track: bool = False) -> None:
-        """Initialize the tracker and optionally take before-snapshots.
+    def __init__(self, workspace_dirs: list[Path]) -> None:
+        """Initialize the tracker and take before-snapshots.
 
         Args:
             workspace_dirs: Directories to watch for changes.
-            track: If True, immediately snapshot all workspace directories.
         """
         self._workspace_dirs = workspace_dirs
-        self._track = track
         self._snapshots: dict[Path, dict[Path, tuple[int, float]]] = {}
-        if track:
-            for d in workspace_dirs:
-                if d.exists() and d.is_dir():
-                    self._snapshots[d] = get_directory_snapshot(d)
+        self._start_time = datetime.datetime.now(datetime.timezone.utc)
+        for d in workspace_dirs:
+            if d.exists() and d.is_dir():
+                self._snapshots[d] = get_directory_snapshot(d)
 
     @property
     def enabled(self) -> bool:
         """Whether the tracker is actively monitoring directories."""
-        return self._track and bool(self._workspace_dirs)
+        return bool(self._workspace_dirs)
+
+    @property
+    def has_changes(self) -> bool:
+        """Quick check if any changes occurred without building full result."""
+        result = self.compute()
+        return result.has_changes
 
     def compute(self) -> Any:
         """Compare current state against before-snapshots.
 
         Returns:
             A `backyard.types.FileChanges` instance describing files
-            added, modified, or deleted since initialization. Returns `None`
-            if tracking is not enabled.
+            added, modified, or deleted since initialization. Returns
+            an empty `FileChanges` (no changes) when no workspace dirs
+            are configured.
         """
-        from backyard.types import FileChanges
+        from backyard.types import FileChange, FileChanges
 
         if not self.enabled:
-            return None
+            return FileChanges()
+
+        snapshot_time = datetime.datetime.now(datetime.timezone.utc)
         all_added: list[Path] = []
         all_modified: list[Path] = []
         all_deleted: list[Path] = []
+        all_changes: list[FileChange] = []
         for d in self._workspace_dirs:
             if d.exists() and d.is_dir():
                 after = get_directory_snapshot(d)
                 before = self._snapshots.get(d, {})
-                changes = get_file_changes(before, after)
+                changes = get_file_changes(before, after, snapshot_time=snapshot_time)
                 all_added.extend(d / p for p in changes.added)
                 all_modified.extend(d / p for p in changes.modified)
                 all_deleted.extend(d / p for p in changes.deleted)
-        return FileChanges(added=all_added, modified=all_modified, deleted=all_deleted)
+                if changes.all_changes:
+                    all_changes.extend(
+                        FileChange(
+                            path=d / c.path,
+                            timestamp=c.timestamp,
+                            change_type=c.change_type,
+                        )
+                        for c in changes.all_changes
+                    )
+        return FileChanges(
+            added=all_added,
+            modified=all_modified,
+            deleted=all_deleted,
+            all_changes=sorted(all_changes, key=lambda c: c.timestamp),
+        )

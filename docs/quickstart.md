@@ -50,17 +50,17 @@ print(result.result)  # 10
 
 ## Container sandbox with third-party packages
 
-The sandbox automatically upgrades to a container when you use third-party packages:
+The sandbox automatically converts to a container when you use third-party packages:
 
 ```python
 result = sandbox.run("import numpy; numpy.array([1, 2, 3])")
 print(result.success)  # True
 ```
 
-Or skip Monty entirely and start with the container directly:
+Or start with the container directly:
 
 ```python
-sandbox = Sandbox(require_container=True)
+sandbox = Sandbox(sandbox_type="container")
 result = sandbox.run("import numpy; numpy.__version__")
 ```
 

@@ -312,6 +312,74 @@ class DaemonHandler(socketserver.StreamRequestHandler):
         else:
             self._write_json({"success": False, "error": "Unknown request"})
 
+    @staticmethod
+    def _serialize_result(result: Any) -> Any:
+        """Serialize a result value using duck typing, falling back to repr.
+
+        Checks for common serialization methods on the result object:
+        `.to_json()`, `.write_json()`, `.as_json()`, `.json()`.
+        Falls back to `json.dumps`, then `repr()`.
+
+        Args:
+            result: The object to serialize.
+
+        Returns:
+            A JSON-serializable value or string representation.
+        """
+        for method_name in ("to_json", "write_json", "as_json", "json"):
+            method = getattr(result, method_name, None)
+            if callable(method):
+                try:
+                    return method()
+                except Exception:
+                    pass
+
+        try:
+            return json.loads(json.dumps(result))
+        except Exception:
+            return repr(result)
+
+    def _write_truncated(self, response: dict[str, Any]) -> None:
+        """Write a response dict, truncating large values if needed.
+
+        Args:
+            response: The response dict to serialize and write.
+        """
+        max_bytes = getattr(self, "_max_output_bytes", 10 * 1024 * 1024)
+        try:
+            serialized = json.dumps(response)
+            if len(serialized) > max_bytes:
+                temp_dir = "/tmp"
+                output_id = abs(
+                    hash(str(response.get("result", "")) + os.urandom(4).hex())
+                )
+                temp_path = os.path.join(temp_dir, f"sandbox_output_{output_id}.json")
+                with open(temp_path, "w") as f:
+                    f.write(serialized)
+
+                # Build truncated response
+                truncated = {
+                    "success": response.get("success", False),
+                    "stdout": response.get("stdout", ""),
+                    "stderr": response.get("stderr", ""),
+                    "result": repr(response.get("result")),
+                    "error": response.get("error"),
+                    "truncated": True,
+                    "output_file": temp_path,
+                    "truncated_bytes": len(serialized),
+                }
+                serialized = json.dumps(truncated)
+            self.wfile.write(serialized.encode("utf-8") + b"\n")
+        except Exception as exc:
+            # Last resort: minimal error response
+            fallback = json.dumps(
+                {
+                    "success": False,
+                    "error": f"Failed to serialize response: {exc}",
+                }
+            )
+            self.wfile.write(fallback.encode("utf-8") + b"\n")
+
     def _handle_execute(self, data: dict[str, Any]) -> None:
         """Execute a code block in the shell and write the result.
 
@@ -320,12 +388,13 @@ class DaemonHandler(socketserver.StreamRequestHandler):
 
         Args:
             data: Request dict with optional keys `code`, `env_vars`,
-                `external_functions`, and `inputs`.
+                `external_functions`, `inputs`, and `max_output_bytes`.
         """
         code = data.get("code", "")
         env_vars = data.get("env_vars") or {}
         external_functions = data.get("external_functions") or {}
         inputs = data.get("inputs") or {}
+        self._max_output_bytes = data.get("max_output_bytes", 10 * 1024 * 1024)
 
         if env_vars:
             for k, v in env_vars.items():
@@ -363,13 +432,9 @@ class DaemonHandler(socketserver.StreamRequestHandler):
 
         res_val: Any = None
         if exec_res.result is not None:
-            try:
-                res_val = exec_res.result
-                json.dumps(res_val)
-            except Exception:
-                res_val = repr(exec_res.result)
+            res_val = self._serialize_result(exec_res.result)
 
-        self._write_json(
+        self._write_truncated(
             {
                 "success": success,
                 "stdout": stdout,

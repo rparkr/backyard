@@ -17,9 +17,7 @@ class SandboxManager:
         enable_package_cache: bool = False,
         image_name: str | None = None,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool = True,
-        require_container: bool = False,
-        allow_upgrade_to_container: bool = True,
+        sandbox_type: SandboxType | str | None = None,
         readonly: bool = True,
     ) -> None:
         self._sandbox = Sandbox(
@@ -30,9 +28,7 @@ class SandboxManager:
             enable_package_cache=enable_package_cache,
             image_name=image_name,
             workspace=workspace,
-            track_file_changes=track_file_changes,
-            require_container=require_container,
-            allow_upgrade_to_container=allow_upgrade_to_container,
+            sandbox_type=sandbox_type,
             readonly=readonly,
         )
         self._is_executing = False
@@ -130,4 +126,5 @@ class SandboxManager:
 
     @property
     def track_file_changes(self) -> bool:
-        return self._sandbox.track_file_changes
+        """Whether file change tracking is active (always True when workspace is set)."""
+        return bool(self._sandbox.workspace)

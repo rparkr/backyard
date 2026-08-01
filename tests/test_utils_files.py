@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 from pathlib import Path
 
 
+from backyard.types import FileChange, FileChanges
 from backyard.utils.files import (
     FileChangesTracker,
     GitIgnorePattern,
@@ -285,32 +287,37 @@ class TestGetFileChanges:
 
 
 class TestFileChangesTracker:
-    def test_disabled_tracker_returns_none(self, tmp_path):
-        tracker = FileChangesTracker([tmp_path], track=False)
+    def test_empty_workspace_returns_empty(self):
+        tracker = FileChangesTracker([])
         assert tracker.enabled is False
-        assert tracker.compute() is None
-
-    def test_enabled_tracker_detects_new_file(self, tmp_path):
-        tracker = FileChangesTracker([tmp_path], track=True)
-        (tmp_path / "new.txt").write_text("hello")
         changes = tracker.compute()
         assert changes is not None
+        assert changes.has_changes is False
+        assert changes.added == []
+        assert changes.modified == []
+        assert changes.deleted == []
+
+    def test_tracker_detects_new_file(self, tmp_path):
+        tracker = FileChangesTracker([tmp_path])
+        (tmp_path / "new.txt").write_text("hello")
+        changes = tracker.compute()
+        assert changes.has_changes is True
         assert len(changes.added) == 1
         assert changes.added[0] == tmp_path / "new.txt"
 
-    def test_enabled_tracker_detects_modification(self, tmp_path):
+    def test_tracker_detects_modification(self, tmp_path):
         f = tmp_path / "f.txt"
         f.write_text("before")
-        tracker = FileChangesTracker([tmp_path], track=True)
+        tracker = FileChangesTracker([tmp_path])
         f.write_text("after")
         changes = tracker.compute()
         assert len(changes.modified) == 1
         assert changes.modified[0] == tmp_path / "f.txt"
 
-    def test_enabled_tracker_detects_deletion(self, tmp_path):
+    def test_tracker_detects_deletion(self, tmp_path):
         f = tmp_path / "f.txt"
         f.write_text("data")
-        tracker = FileChangesTracker([tmp_path], track=True)
+        tracker = FileChangesTracker([tmp_path])
         f.unlink()
         changes = tracker.compute()
         assert len(changes.deleted) == 1
@@ -318,17 +325,102 @@ class TestFileChangesTracker:
 
     def test_tracker_no_changes(self, tmp_path):
         (tmp_path / "f.txt").write_text("stable")
-        tracker = FileChangesTracker([tmp_path], track=True)
+        tracker = FileChangesTracker([tmp_path])
         changes = tracker.compute()
-        assert changes is not None
+        assert changes.has_changes is False
         assert changes.added == []
         assert changes.modified == []
         assert changes.deleted == []
 
+    def test_tracker_has_all_changes_with_timestamps(self, tmp_path):
+        tracker = FileChangesTracker([tmp_path])
+        (tmp_path / "new.txt").write_text("hello")
+        changes = tracker.compute()
+        assert len(changes.all_changes) == 1
+        assert changes.all_changes[0].change_type == "added"
+        assert changes.all_changes[0].path == tmp_path / "new.txt"
+        assert changes.all_changes[0].timestamp is not None
+
+    def test_enabled_with_dirs(self, tmp_path):
+        tracker = FileChangesTracker([tmp_path])
+        assert tracker.enabled is True
+
     def test_not_enabled_with_no_dirs(self):
-        tracker = FileChangesTracker([], track=True)
+        tracker = FileChangesTracker([])
         assert tracker.enabled is False
 
-    def test_not_enabled_when_track_false(self, tmp_path):
-        tracker = FileChangesTracker([tmp_path], track=False)
-        assert tracker.enabled is False
+
+class TestFileChangesMerge:
+    def test_empty_list(self):
+        result = FileChanges.merge([])
+        assert result.has_changes is False
+        assert result.added == []
+        assert result.modified == []
+        assert result.deleted == []
+        assert result.all_changes == []
+
+    def test_single_changes(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        fc = FileChanges(
+            added=[Path("a.txt")],
+            all_changes=[
+                FileChange(path=Path("a.txt"), timestamp=now, change_type="added")
+            ],
+        )
+        result = FileChanges.merge([fc])
+        assert result.added == [Path("a.txt")]
+        assert result.all_changes == fc.all_changes
+
+    def test_merge_keeps_latest_type(self):
+        t1 = datetime.datetime.now(datetime.timezone.utc)
+        t2 = t1 + datetime.timedelta(seconds=1)
+        fc1 = FileChanges(
+            added=[Path("a.txt")],
+            all_changes=[
+                FileChange(path=Path("a.txt"), timestamp=t1, change_type="added")
+            ],
+        )
+        fc2 = FileChanges(
+            modified=[Path("a.txt")],
+            all_changes=[
+                FileChange(path=Path("a.txt"), timestamp=t2, change_type="modified")
+            ],
+        )
+        result = FileChanges.merge([fc1, fc2])
+        assert result.added == []
+        assert result.modified == [Path("a.txt")]
+
+    def test_merge_multiple_paths(self):
+        t = datetime.datetime.now(datetime.timezone.utc)
+        fc1 = FileChanges(
+            added=[Path("a.txt")],
+            all_changes=[
+                FileChange(path=Path("a.txt"), timestamp=t, change_type="added")
+            ],
+        )
+        fc2 = FileChanges(
+            modified=[Path("b.txt")],
+            all_changes=[
+                FileChange(path=Path("b.txt"), timestamp=t, change_type="modified")
+            ],
+        )
+        result = FileChanges.merge([fc1, fc2])
+        assert sorted(result.added) == [Path("a.txt")]
+        assert sorted(result.modified) == [Path("b.txt")]
+
+    def test_merge_no_all_changes(self):
+        fc = FileChanges(added=[Path("a.txt")])
+        result = FileChanges.merge([fc])
+        assert result.added == [Path("a.txt")]
+        assert result.all_changes == []
+
+    def test_merge_with_none_entries_skipped(self):
+        t = datetime.datetime.now(datetime.timezone.utc)
+        fc = FileChanges(
+            added=[Path("a.txt")],
+            all_changes=[
+                FileChange(path=Path("a.txt"), timestamp=t, change_type="added")
+            ],
+        )
+        result = FileChanges.merge([fc])
+        assert result.added == [Path("a.txt")]

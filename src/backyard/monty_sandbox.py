@@ -7,7 +7,7 @@ and optional type checking.
 
 Key features:
   - No container overhead; startup times are extremely fast (usually <5ms)
-  - Resource limits (time, memory, allocations, recursion depth)
+  - Resource limits (time, memory, recursion depth)
   - Read-only mode with restricted filesystem access
   - File change tracking
   - External function calling (runs outside of the sandbox)
@@ -26,6 +26,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, cast
 
 import pydantic_monty
+from pydantic_monty import (
+    AsyncMonty,
+    AsyncMontySession,
+    MontyCrashedError,
+    MontyConversionError,
+)
 
 from backyard.utils import (
     ALWAYS_IGNORED,
@@ -207,42 +213,38 @@ _SENTINEL = object()
 
 
 class MontySandbox:
-    """Python sandbox using the `pydantic-monty` REPL.
+    """Python sandbox using the `pydantic-monty` subprocess session.
 
-    Executes Python code in an isolated REPL environment with
-    configurable resource limits. Supports workspace directory mounts,
-    file change tracking, external function calling, and read-only mode.
+    Executes Python code in an isolated session backed by a Monty subprocess
+    worker, with configurable resource limits. Supports workspace directory
+    mounts, file change tracking, external function calling, and read-only mode.
+
+    Uses an `AsyncMonty` subprocess pool internally; the pool enters at init,
+    and a session is checked out lazily on first execution. Both the sync
+    `run()` and async `run_async()` methods use the same `AsyncMontySession`.
 
     Attributes:
         config: The `SandboxConfig` used to initialize this sandbox.
-        repl: The underlying `pydantic_monty.MontyRepl` instance, created
-            lazily on first use.
         workspace_dirs: Directories mounted into the sandbox.
         input_files: Individual files mounted into the sandbox.
-        track_file_changes: Whether file change tracking is enabled.
     """
 
     def __init__(
         self,
-        max_allocations: int | None = None,
         max_duration_sec: float | None = 10.0,
         max_memory_mb: int | None = 64,
         max_recursion_depth: int | None = 1_000,
         workspace: list[Path | str] | None = None,
-        track_file_changes: bool = False,
         readonly: bool = False,
     ) -> None:
         """Initialize a Monty sandbox.
 
         Args:
-            max_allocations: Maximum number of heap allocations. `None`
-                means unlimited.
             max_duration_sec: Maximum execution time per call in seconds.
                 Defaults to 10.0.
             max_memory_mb: Maximum memory in MB. Defaults to 64.
             max_recursion_depth: Maximum recursion depth. Defaults to 1000.
             workspace: Directories and files to mount into the sandbox.
-            track_file_changes: Enable file change tracking across calls.
             readonly: Start in read-only mode.
 
         Example:
@@ -252,38 +254,26 @@ class MontySandbox:
             6
         """
         self.config = SandboxConfig(
-            max_allocations=max_allocations,
             max_duration_sec=max_duration_sec,
             max_memory_mb=max_memory_mb,
             max_recursion_depth=max_recursion_depth,
             workspace=workspace,
-            track_file_changes=track_file_changes,
         )
 
-        self.repl: pydantic_monty.MontyRepl | None = None
+        self._pool: AsyncMonty | None = None
+        self._session: AsyncMontySession | None = None
+        self._pool_is_entered: bool = False
         self._readonly = readonly
 
         dirs, input_files = split_workspace_paths(workspace or [])
         self.workspace_dirs: list[Path] = dirs
         self.input_files: list[Path] = input_files
-        self.track_file_changes = track_file_changes
 
-        self._repl_last_max_duration_sec: float | None | object = _SENTINEL
-        self._repl_last_max_memory_mb: int | None | object = _SENTINEL
-        self._repl_last_max_allocations: int | None | object = _SENTINEL
-        self._repl_last_max_recursion_depth: int | None | object = _SENTINEL
-        self._repl_type_check: bool = False
-        self._repl_type_check_stubs: str | None = None
-        self._repl_dataclass_registry: list[type[Any]] | None = None
-
-    @property
-    def max_allocations(self) -> int | None:
-        """Maximum number of heap allocations, or `None` if unlimited."""
-        return self.config.max_allocations
-
-    @max_allocations.setter
-    def max_allocations(self, value: int | None) -> None:
-        self.config.max_allocations = value
+        self._session_last_max_memory_mb: int | None | object = _SENTINEL
+        self._session_last_max_recursion_depth: int | None | object = _SENTINEL
+        self._session_type_check: bool = False
+        self._session_type_check_stubs: str | None = None
+        self._session_dataclass_registry: list[type[Any]] | None = None
 
     @property
     def max_duration_sec(self) -> float | None:
@@ -326,7 +316,6 @@ class MontySandbox:
     def __repr__(self) -> str:
         return (
             f"MontySandbox("
-            f"max_allocations={self.max_allocations!r}, "
             f"max_duration_sec={self.max_duration_sec!r}, "
             f"max_memory_mb={self.max_memory_mb!r}, "
             f"max_recursion_depth={self.max_recursion_depth!r}"
@@ -351,76 +340,115 @@ class MontySandbox:
         self._readonly = True
 
     def clear(self) -> None:
-        """Reset the REPL, discarding all execution state."""
-        self.repl = None
+        """Reset the session, discarding all execution state.
 
-    def _get_repl(
+        The subprocess pool stays alive so the next execution is fast;
+        use `close()` to shut down the pool entirely.
+        """
+        run_sync(self._close_session_async())
+
+    def close(self) -> None:
+        """Close the session and shut down the subprocess pool."""
+        run_sync(self._close_all_async())
+
+    async def close_async(self) -> None:
+        """Async version of `close()`."""
+        await self._close_all_async()
+
+    async def _close_session_async(self) -> None:
+        session = self._session
+        if session is not None:
+            try:
+                await session.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._session = None
+
+    async def _close_all_async(self) -> None:
+        await self._close_session_async()
+        pool = self._pool
+        if pool is not None and self._pool_is_entered:
+            try:
+                await pool.__aexit__(None, None, None)
+            except Exception:
+                pass
+            self._pool = None
+            self._pool_is_entered = False
+
+    async def _enter_pool_async(self) -> AsyncMonty:
+        if self._pool is None:
+            self._pool = AsyncMonty(
+                request_timeout=self.config.max_duration_sec,
+                min_processes=1,
+            )
+        pool = self._pool
+        if not self._pool_is_entered:
+            await pool.__aenter__()
+            self._pool_is_entered = True
+        return pool
+
+    async def _get_session_async(
         self,
-        max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
         dataclass_registry: list[type[Any]] | None = None,
-    ) -> pydantic_monty.MontyRepl:
-        """Get or create the Monty REPL, recreating if limits or type-check settings changed.
+    ) -> AsyncMontySession:
+        """Get or create a Monty session, recreating if limits or type-check settings changed.
 
-        MontyRepl's ResourceLimits are set at construction and are immutable.
-        To change limits (max duration, memory, etc.) we must create a new
-        REPL. The existing REPL's state is preserved via dump/load
-        serialization before recreating.
-
-        TODO: This dump/load cycle can be removed if Monty adds live limit
-              update support upstream.
-
-        If the resource limits or type-checking configuration have changed
-        since the last call, a fresh REPL is created. Otherwise, the existing
-        REPL is serialized and deserialized to preserve state.
+        The session is checked out from a Monty subprocess pool.  Resource
+        limits are set at checkout time and are immutable for the session's
+        lifetime — to apply new limits we close the current session and
+        check out a fresh one.
 
         Args:
-            max_duration_sec: Override per-call time limit.
             max_memory_mb: Override per-call memory limit.
             type_check: Enable type checking.
             type_check_stubs: Type stub source for type checking.
             dataclass_registry: Dataclass types to register with the type checker.
 
         Returns:
-            A configured `pydantic_monty.MontyRepl` instance.
+            A configured `AsyncMontySession` instance.
         """
-        limits_changed = self.repl is not None and (
-            max_duration_sec != self._repl_last_max_duration_sec
-            or max_memory_mb != self._repl_last_max_memory_mb
-            or self.config.max_allocations != self._repl_last_max_allocations
-            or self.config.max_recursion_depth != self._repl_last_max_recursion_depth
+        pool = await self._enter_pool_async()
+
+        memory = (
+            max_memory_mb if max_memory_mb is not None else self.config.max_memory_mb
         )
-        type_changed = self.repl is not None and (
-            type_check != self._repl_type_check
-            or type_check_stubs != self._repl_type_check_stubs
-            or dataclass_registry != self._repl_dataclass_registry
+        memory_bytes = int(memory * 1024 * 1024) if memory is not None else None
+
+        recusion = self.config.max_recursion_depth
+
+        limits_changed = self._session is not None and (
+            memory_bytes != self._session_last_max_memory_mb
+            or recusion != self._session_last_max_recursion_depth
         )
-        if self.repl is None or limits_changed or type_changed:
-            limits = self._get_monty_resource_limits(
-                max_duration_sec=max_duration_sec, max_memory_mb=max_memory_mb
-            )
-            self.repl = pydantic_monty.MontyRepl(
-                limits=limits,
-                type_check=type_check,
-                type_check_stubs=type_check_stubs,
-                dataclass_registry=dataclass_registry,
-            )
-            self._repl_type_check = type_check
-            self._repl_type_check_stubs = type_check_stubs
-            self._repl_dataclass_registry = dataclass_registry
-            self._repl_last_max_duration_sec = max_duration_sec
-            self._repl_last_max_memory_mb = max_memory_mb
-            self._repl_last_max_allocations = self.config.max_allocations
-            self._repl_last_max_recursion_depth = self.config.max_recursion_depth
-        else:
-            state = self.repl.dump()
-            self.repl = pydantic_monty.MontyRepl.load(
-                state,
-                dataclass_registry=dataclass_registry,
-            )
-        return self.repl
+        type_changed = self._session is not None and (
+            type_check != self._session_type_check
+            or type_check_stubs != self._session_type_check_stubs
+            or dataclass_registry != self._session_dataclass_registry
+        )
+
+        if self._session is not None and not limits_changed and not type_changed:
+            return self._session
+
+        await self._close_session_async()
+
+        limits = self._get_monty_resource_limits(max_memory_mb=max_memory_mb)
+        session = pool.checkout(
+            limits=limits,
+            type_check=type_check,
+            type_check_stubs=type_check_stubs,
+            dataclass_registry=dataclass_registry,
+        )
+        self._session = await session.__aenter__()
+        self._session_type_check = type_check
+        self._session_type_check_stubs = type_check_stubs
+        self._session_dataclass_registry = dataclass_registry
+        self._session_last_max_memory_mb = memory_bytes
+        self._session_last_max_recursion_depth = recusion
+
+        return self._session
 
     def _setup_mounts(self) -> list[pydantic_monty.MountDir]:
         """Configure virtual mounts for workspace directories.
@@ -435,8 +463,8 @@ class MontySandbox:
             if d.exists() and d.is_dir():
                 mounts.append(
                     pydantic_monty.MountDir(
-                        virtual_path=f"/sandbox/{d.name}",
                         host_path=d,
+                        virtual_path=f"/sandbox/{d.name}",
                         mode=mode,
                     )
                 )
@@ -504,10 +532,9 @@ class MontySandbox:
             max_memory_mb=max_memory_mb,
         )
 
-    def _prepare_execution(
+    async def _prepare_execution_async(
         self,
         code: str,
-        max_duration_sec: float | None,
         max_memory_mb: int | None,
         env_vars: dict[str, str] | None,
         type_check: bool,
@@ -517,12 +544,11 @@ class MontySandbox:
         """Set up common execution environment.
 
         Returns:
-            Tuple of (start_time, file_tracker, repl, os_access, print_statements, capture_print_fn).
+            Tuple of (start_time, file_tracker, session, os_access, print_statements, capture_print_fn).
         """
         start_time = datetime.datetime.now(datetime.timezone.utc)
-        file_tracker = FileChangesTracker(self.workspace_dirs, self.track_file_changes)
-        repl = self._get_repl(
-            max_duration_sec=max_duration_sec,
+        file_tracker = FileChangesTracker(self.workspace_dirs)
+        session = await self._get_session_async(
             max_memory_mb=max_memory_mb,
             type_check=type_check,
             type_check_stubs=type_check_stubs,
@@ -533,12 +559,12 @@ class MontySandbox:
 
         def capture_print(output_type: str, s: str) -> None:
             if output_type == "stdout" and s.strip():
-                print_statements.append(s)
+                print_statements.append(s.rstrip("\n"))
 
         return (
             start_time,
             file_tracker,
-            repl,
+            session,
             os_access,
             print_statements,
             capture_print,
@@ -585,13 +611,19 @@ class MontySandbox:
     ) -> SandboxExecution:
         """Execute Python code synchronously in the Monty sandbox.
 
-        If the code contains `async`/`await` or async external functions,
-        it is automatically delegated to `run_async` via the background
-        event loop.
+        Always delegates to `run_async` via the background event loop.
+        From an async context, prefer calling `run_async()` directly to
+        avoid blocking the event loop.
+
+        Per-call `max_duration_sec` is not enforced per-feed in Monty
+        mode — it is set at the pool level via `request_timeout`.  The
+        parameter is accepted for API consistency with the container
+        backend but does not override the sandbox-level timeout.
 
         Args:
             code: Python source code to execute.
-            max_duration_sec: Override per-call time limit.
+            max_duration_sec: Ignored in Monty mode (pool-level timeout
+                applies). Kept for API consistency.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
             external_functions: Mapping of name to callable for injecting
@@ -611,70 +643,19 @@ class MontySandbox:
             >>> result.result
             42
         """
-        if self._requires_async(code, external_functions, ast_tree=ast_tree):
-            return run_sync(
-                self.run_async(
-                    code,
-                    max_duration_sec=max_duration_sec,
-                    max_memory_mb=max_memory_mb,
-                    env_vars=env_vars,
-                    external_functions=external_functions,
-                    type_check=type_check,
-                    type_check_stubs=type_check_stubs,
-                    dataclass_registry=dataclass_registry,
-                    ast_tree=ast_tree,
-                    **kwargs,
-                )
-            )
-
-        sandbox_input = self._build_sandbox_input(
-            code,
-            max_duration_sec,
-            max_memory_mb,
-            env_vars,
-            external_functions,
-            type_check,
-            type_check_stubs,
-            dataclass_registry,
-            kwargs,
-        )
-        start_time, file_tracker, repl, os_access, print_statements, capture_print = (
-            self._prepare_execution(
+        return run_sync(
+            self.run_async(
                 code,
-                max_duration_sec,
-                max_memory_mb,
-                env_vars,
-                type_check,
-                type_check_stubs,
-                dataclass_registry,
-            )
-        )
-        mounts = self._setup_mounts()
-
-        exec_error: SandboxError | None = None
-        result: Any = None
-
-        try:
-            result = repl.feed_run(
-                code,
-                inputs=kwargs if kwargs else None,
+                max_duration_sec=max_duration_sec,
+                max_memory_mb=max_memory_mb,
+                env_vars=env_vars,
                 external_functions=external_functions,
-                print_callback=capture_print,
-                mount=mounts,
-                os=os_access,
+                type_check=type_check,
+                type_check_stubs=type_check_stubs,
+                dataclass_registry=dataclass_registry,
+                ast_tree=ast_tree,
+                **kwargs,
             )
-        except (Exception, BaseException) as e:
-            exec_error = self._wrap_exception(e)
-
-        return self._build_result(
-            start_time,
-            sandbox_input,
-            result,
-            print_statements,
-            os_access,
-            file_tracker,
-            exec_error,
-            code,
         )
 
     # ── Async execution ─────────────────────────────────────────────────────
@@ -694,18 +675,18 @@ class MontySandbox:
     ) -> SandboxExecution:
         """Execute Python code asynchronously in the Monty sandbox.
 
-        Uses the Monty REPL's `feed_run_async` method, which does not
-        support mount directories (only the OS access layer is used).
+        Uses `AsyncMontySession.feed_run` which supports mount
+        directories and OS access layers.
 
-        TODO: Upstream Monty limitation — feed_run_async in
-              pydantic_monty._monty.pyi accepts only `os` (AbstractOS),
-              not `mount` (list[MountDir]). Until this is added, async
-              execution cannot use directory mounts. Revisit when Monty
-              updates its async execution API.
+        Per-call `max_duration_sec` is not enforced per-feed in Monty
+        mode — it is set at the pool level via `request_timeout`.  The
+        parameter is accepted for API consistency with the container
+        backend but does not override the sandbox-level timeout.
 
         Args:
             code: Python source code to execute.
-            max_duration_sec: Override per-call time limit.
+            max_duration_sec: Ignored in Monty mode (pool-level timeout
+                applies). Kept for API consistency.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
             external_functions: Mapping of name to callable for injecting.
@@ -728,27 +709,33 @@ class MontySandbox:
             dataclass_registry,
             kwargs,
         )
-        start_time, file_tracker, repl, os_access, print_statements, capture_print = (
-            self._prepare_execution(
-                code,
-                max_duration_sec,
-                max_memory_mb,
-                env_vars,
-                type_check,
-                type_check_stubs,
-                dataclass_registry,
-            )
+        (
+            start_time,
+            file_tracker,
+            session,
+            os_access,
+            print_statements,
+            capture_print,
+        ) = await self._prepare_execution_async(
+            code,
+            max_memory_mb,
+            env_vars,
+            type_check,
+            type_check_stubs,
+            dataclass_registry,
         )
+        mounts = self._setup_mounts()
 
         exec_error = None
         result = None
 
         try:
-            result = await repl.feed_run_async(
+            result = await session.feed_run(
                 code,
                 inputs=kwargs if kwargs else None,
-                external_functions=external_functions,
+                external_lookup=external_functions,
                 print_callback=capture_print,
+                mount=mounts,
                 os=os_access,
             )
         except (Exception, BaseException) as e:
@@ -783,15 +770,15 @@ class MontySandbox:
             return False
 
     def _wrap_exception(self, exc: Exception | BaseException) -> SandboxError:
-        """Wrap a raw exception from the Monty REPL into a typed `SandboxError`.
+        """Wrap a raw exception from the Monty session into a typed `SandboxError`.
 
-        Converts `MontyRuntimeError` instances into the appropriate
-        `SandboxTimeoutError`, `SandboxMemoryError`, or
-        `SandboxRuntimeError` based on the error message. Detects
-        read-only violations and wraps them as `SandboxPermissionError`.
+        Converts `MontyRuntimeError`, `MontyCrashedError`, and
+        `MontyConversionError` instances into the appropriate
+        `SandboxError` subclass. Detects read-only violations and
+        wraps them as `SandboxPermissionError`.
 
         Args:
-            exc: The exception raised by the Monty REPL.
+            exc: The exception raised by the Monty session.
 
         Returns:
             A typed `SandboxError` subclass.
@@ -808,6 +795,18 @@ class MontySandbox:
                 "Call grant_write_access() to enable writes."
             )
 
+        if isinstance(exc, MontyCrashedError):
+            if exc.timed_out:
+                return SandboxTimeoutError(
+                    f"Execution timed out (current limit: {self.config.max_duration_sec}s). "
+                    "Try increasing max_duration_sec.",
+                    traceback=traceback,
+                )
+            msg = f"Worker process crashed (exit status: {exc.exit_status}). " + (
+                f"Details: {msg}" if msg else "No additional details."
+            )
+            return SandboxRuntimeError(msg, traceback=traceback)
+
         if isinstance(exc, pydantic_monty.MontyRuntimeError):
             if "TimeoutError" in msg:
                 return SandboxTimeoutError(msg, traceback=traceback)
@@ -821,6 +820,11 @@ class MontySandbox:
                 return SandboxMemoryError(msg, traceback=traceback)
             return SandboxRuntimeError(msg, traceback=traceback)
 
+        if isinstance(exc, MontyConversionError):
+            return SandboxRuntimeError(
+                f"Value conversion error: {msg}", traceback=traceback
+            )
+
         if isinstance(exc, NotImplementedError):
             return SandboxNotSupportedError(msg, traceback=traceback)
 
@@ -828,30 +832,25 @@ class MontySandbox:
 
     def _get_monty_resource_limits(
         self,
-        max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
     ) -> pydantic_monty.ResourceLimits:
         """Build a `ResourceLimits` instance from config and optional overrides.
 
+        Time limits are NOT set here — they are enforced by the pool's
+        `request_timeout`. `max_duration_secs` is omitted from the limits
+        dict so cumulative time metering is disabled.
+
         Args:
-            max_duration_sec: Per-call override for time limit.
             max_memory_mb: Per-call override for memory limit.
 
         Returns:
             A `pydantic_monty.ResourceLimits` with only non-`None` values set.
         """
-        duration = (
-            max_duration_sec
-            if max_duration_sec is not None
-            else self.config.max_duration_sec
-        )
         memory = (
             max_memory_mb if max_memory_mb is not None else self.config.max_memory_mb
         )
 
         mapping = {
-            "max_allocations": self.config.max_allocations,
-            "max_duration_secs": duration,
             "max_memory": int(memory * 1024 * 1024) if memory is not None else None,
             "max_recursion_depth": self.config.max_recursion_depth,
         }

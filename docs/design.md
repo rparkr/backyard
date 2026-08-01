@@ -8,7 +8,7 @@ This document explains the key architectural decisions made while building Backy
 flowchart
     subgraph Host["Host Process"]
         A["Client Code"] --> B["Sandbox"]
-        B --> C["Monty Sandbox (REPL)"]
+        B --> C["Monty Sandbox"]
     end
     subgraph Container["Container"]
         subgraph Daemon["Daemon"]
@@ -57,11 +57,16 @@ Batch execution was an artifact of the sandbox's original purpose — supporting
 
 AI agents need to execute code incrementally — defining variables, importing libraries, and defining functions in one cell, then using them in subsequent cells. This mirrors the Jupyter notebook workflow.
 
-### Why the Monty → Container upgrade path?
+### Why the Monty → Container conversion path?
 
 - **Efficiency by default**: Monty is fast (no container overhead) for ~90% of common code
-- **Transparent upgrade**: History replay restores state on the new backend seamlessly
+- **Transparent conversion**: History replay restores state on the new backend seamlessly
 - **Lazy initialization**: Container is created only when needed, avoiding eager `subprocess` calls
+- **Safety guard**: Auto-conversion is blocked when file changes exist, preventing duplicate side effects
+
+The `sandbox_type` parameter (`"auto"`, `"monty"`, `"container"`) replaces the previous
+`require_container` / `allow_upgrade_to_container` flags, giving a single, clear API
+for backend selection. The `convert()` method replaces `upgrade_to_container()`.
 
 ### Why gVisor support?
 
@@ -81,7 +86,7 @@ AI agent safety. It ensures agents must receive explicit user permission before 
 |-------|-------|-----------|
 | Network isolation | Not needed (no network support) | `--network none` |
 | Memory limit | `ResourceLimits.max_memory` | `--memory` cgroup |
-| Time limit | `ResourceLimits.max_duration_secs` | `subprocess.run(timeout=...)` |
+| Time limit | Pool-level `request_timeout` | `subprocess.run(timeout=...)` |
 | Filesystem isolation | `RestrictedOSAccess` | Bind mounts for workspace only; host isolated by container boundary |
 | Read-only mode | Blocks write ops in `dispatch()` | `ro,z` bind mount + container restart |
 | Process isolation | Separate process via Rust binary | Separate container, non-root user |

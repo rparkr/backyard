@@ -24,7 +24,7 @@ backyard
 # uv run backyard
 ```
 
-The TUI starts a sandbox in Monty mode (with read-only access and your current working directory mounted as the workspace). As you write code that requires container features, it upgrades transparently.
+The TUI starts a sandbox in Monty mode (with read-only access and your current working directory mounted as the workspace). As you write code that requires container features, it converts transparently.
 
 ## Interface overview
 
@@ -76,7 +76,7 @@ Toggle the sidebar with `Ctrl+B`. It shows:
 - **Status** — Active backend type (`Monty` or `Container`) and read-only/read-write mode
 - **Resources** — Duration limit, memory limit, CPUs
 - **Workspace** — Mounted workspace paths
-- **File Changes** — Summary of file changes from the last execution
+- **File Changes** — Summary of all file changes across the session
 - **Stats** — Total cell count and last execution duration
 
 ![TUI showing collapsed sidebar](./assets/tui-collapsed-sidebar.png)
@@ -96,7 +96,7 @@ Press `Ctrl+S` to open the settings modal where you can configure:
 | Read-only | Switch | On | Prevent file writes |
 | Workspace Paths | Comma-separated | Current directory | Directories/files to mount |
 
-Changes take effect immediately after clicking Apply. Note that some settings (like workspace paths) take full effect only after sandbox upgrade or restart.
+Changes take effect immediately after clicking Apply. Note that some settings (like workspace paths) take full effect only after sandbox conversion or restart.
 
 ![TUI showing the settings modal](./assets/tui-settings.png)
 _The settings modal controls some of the configuration options for the sandbox._
@@ -193,13 +193,13 @@ _Invoke the command palette to view settings, change the theme, and quit the TUI
 
 ## Backend awareness
 
-The sidebar shows which backend is active. When you first launch, it shows `Monty`. If you run code that requires a container (third-party imports, class definitions, etc.), it upgrades and the sidebar updates to `Container`. All previous state and variables are preserved during the upgrade.
+The sidebar shows which backend is active. When you first launch, it shows `Monty`. If you run code that requires a container (third-party imports, class definitions, etc.), it converts and the sidebar updates to `Container`. All previous state and variables are preserved during the conversion.
 
 ```python
 # Starts on Monty — sidebar shows "Monty"
 result = 42
 
-# Triggers upgrade — sidebar now shows "Container"
+# Triggers conversion — sidebar now shows "Container"
 import numpy as np
 ```
 

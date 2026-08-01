@@ -5,7 +5,6 @@ import socketserver
 import threading
 from pathlib import Path
 from tempfile import TemporaryDirectory
-
 import pytest
 
 from backyard.container.daemon import (
@@ -268,3 +267,132 @@ class TestDaemonHandler:
         resp = self._request(socket_path, {"type": "unknown"})
         assert resp["success"] is False
         assert "Unknown request" in resp["error"]
+
+
+class TestSerializeResult:
+    """Tests for the duck-typed _serialize_result method on DaemonHandler."""
+
+    def test_none_result(self):
+        assert DaemonHandler._serialize_result(None) is None
+
+    def test_basic_types(self):
+        assert DaemonHandler._serialize_result(42) == 42
+        assert DaemonHandler._serialize_result("hello") == "hello"
+        assert DaemonHandler._serialize_result(True) is True
+
+    def test_list(self):
+        assert DaemonHandler._serialize_result([1, 2, 3]) == [1, 2, 3]
+
+    def test_dict(self):
+        assert DaemonHandler._serialize_result({"a": 1}) == {"a": 1}
+
+    def test_json_roundtrip_fallback(self):
+        class Custom:
+            def __init__(self, val):
+                self.val = val
+
+        class Repr:
+            def __repr__(self):
+                return "custom-repr"
+
+        result = DaemonHandler._serialize_result(Repr())
+        assert result == "custom-repr"
+
+    def test_to_json_method(self):
+        """Objects with .to_json() return the method's output."""
+
+        class HasToJson:
+            def to_json(self):
+                return '{"key": "value"}'
+
+        assert DaemonHandler._serialize_result(HasToJson()) == '{"key": "value"}'
+
+    def test_write_json_method(self):
+        """Objects with .write_json() — like Polars DataFrames."""
+
+        class HasWriteJson:
+            def write_json(self):
+                return '[{"a": 1}]'
+
+        assert DaemonHandler._serialize_result(HasWriteJson()) == '[{"a": 1}]'
+
+    def test_as_json_method(self):
+        class HasAsJson:
+            def as_json(self):
+                return {"nested": True}
+
+        assert DaemonHandler._serialize_result(HasAsJson()) == {"nested": True}
+
+    def test_json_method(self):
+        """Objects with .json() — like httpx2 Response objects."""
+
+        class HasJson:
+            def json(self):
+                return [1, 2, 3]
+
+        assert DaemonHandler._serialize_result(HasJson()) == [1, 2, 3]
+
+    def test_duck_typing_precedence(self):
+        """to_json > write_json > as_json > json."""
+
+        class Duck:
+            def to_json(self):
+                return "to_json"
+
+            def write_json(self):
+                return "write_json"
+
+            def json(self):
+                return "json"
+
+        assert DaemonHandler._serialize_result(Duck()) == "to_json"
+
+    def test_write_json_over_as_json_and_json(self):
+        class Duck:
+            def write_json(self):
+                return "write_json"
+
+            def as_json(self):
+                return "as_json"
+
+            def json(self):
+                return "json"
+
+        assert DaemonHandler._serialize_result(Duck()) == "write_json"
+
+    def test_duck_method_raises_falls_through(self):
+        """If a duck method raises, we try the next fallback."""
+
+        class RaisesThenFallback:
+            def to_json(self):
+                raise ValueError("nope")
+
+            def json(self):
+                return "fallback"
+
+        assert DaemonHandler._serialize_result(RaisesThenFallback()) == "fallback"
+
+    def test_all_duck_methods_raise_uses_json_dumps(self):
+        class AllRaise:
+            def to_json(self):
+                raise ValueError
+
+            def write_json(self):
+                raise TypeError
+
+            def as_json(self):
+                raise RuntimeError
+
+            def json(self):
+                raise Exception
+
+        result = DaemonHandler._serialize_result(AllRaise())
+        assert "AllRaise" in result
+
+    def test_not_serializable_object_uses_repr(self):
+        class NotSerializable:
+            def __repr__(self):
+                return "NotSerializable()"
+
+        result = DaemonHandler._serialize_result(NotSerializable())
+        assert result == "NotSerializable()"

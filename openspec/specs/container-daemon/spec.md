@@ -67,3 +67,14 @@ The original daemon used IPython's `InteractiveShell`, but this added ~55 MB of 
 - A relay restart is needed on timeout (OOM or hang) but the container stays alive.
 - `SandboxShell` does not support syntax highlighting, tab-completion, or rich tracebacks — these are unnecessary for headless agent use.
 - OOM detection uses `podman inspect --format '{{.State.OOMKilled}}'`.
+
+### Why not JSON-RPC 2.0?
+
+JSON-RPC 2.0 was considered but rejected for this internal protocol:
+
+- **Only 4 message types**: ping, reset, code, packages — too simple to benefit from a formal RPC framework
+- **Internal-only**: The protocol never crosses process boundaries other than docker exec; no public API or third-party consumers
+- **Overhead**: JSON-RPC adds `{"jsonrpc": "2.0", "id": 1, "method": "...", "params": {...}}` scaffolding (~50 bytes per message) for no practical benefit
+- **Evolvability**: If the protocol ever needs to be exposed publicly, adding a JSON-RPC 2.0 adapter layer is straightforward
+
+**Decision**: Keep the bespoke newline-delimited JSON protocol. If external tooling or standards compliance becomes necessary, a JSON-RPC 2.0 adapter can be added as a shim without changing the daemon internals.
