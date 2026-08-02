@@ -73,12 +73,9 @@ A final fallback writes a minimal error response if serialization itself fails.
   read in `asyncio.wait_for(timeout=duration)`. On timeout, the host restarts the relay
   process (the container stays alive) and reports `SandboxTimeoutError` (exit 124).
 - **OOM kills** — when the relay connection drops, the host checks
-  `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent). Some
-  engines (e.g. Podman < 5) do not set that flag when an exec'd process is killed,
-  so the host falls back to reading the cgroup v2 `oom_kill` counter via
-  `exec cat /sys/fs/cgroup/memory.events` inside the container. If either check
-  reports a kill, the sandbox reports `SandboxMemoryError` (exit 137) and closes the
-  container.
+  `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent). If the
+  container was OOM-killed, the sandbox reports `SandboxMemoryError` (exit 137) and
+  closes the container.
 - **Transport errors** — broken pipe / JSON decode failures become `SandboxError`
   responses rather than host exceptions.
 - Administrative requests (`ping`, `reset`, `packages`) use a simpler send path without
