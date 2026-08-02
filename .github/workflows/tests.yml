@@ -14,6 +14,18 @@ jobs:
       - name: Set up Docker
         uses: docker/setup-docker-action@v5
 
+      # The sandbox library prefers Podman when both engines are installed
+      # (detect_container_runtime checks `which podman` first), and GitHub's
+      # hosted runners ship Podman. Remove it so this job actually exercises
+      # the Docker engine, as the job name promises.
+      - name: Force Docker engine
+        run: |
+          sudo rm -f "$(command -v podman)" "$(command -v podman-remote)" || true
+          if command -v podman > /dev/null; then
+            echo "::error::podman is still on PATH; Docker engine cannot be forced"
+            exit 1
+          fi
+
       - name: Build Docker container image
         working-directory: src/backyard/container
         run: |
@@ -32,6 +44,15 @@ jobs:
 
       - name: Install dependencies
         run: uv sync
+
+      - name: Verify Docker engine is selected
+        run: |
+          RUNTIME="$(uv run python -c 'from backyard.utils.runtime import detect_container_runtime; print(detect_container_runtime())')"
+          if [ "$RUNTIME" != "docker" ]; then
+            echo "::error::expected Docker engine, detected '$RUNTIME'"
+            exit 1
+          fi
+          echo "Container runtime: $RUNTIME"
 
       - name: Run linter
         run: uv run ruff check src/
