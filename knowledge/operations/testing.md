@@ -62,6 +62,22 @@ Type checking is `ty` (Astral's type checker), matching the project's uv tooling
 - Edge cases: timeouts, OOM kills, syntax errors, async execution, read-only mode,
   and workspace mounts.
 
+## CI
+
+`.github/workflows/tests.yml` runs the suite twice on GitHub-hosted Ubuntu runners,
+once per container engine:
+
+- **test-docker** — removes Podman from `PATH` (runners ship it) so the library's
+  podman-first detection selects the Docker engine, then verifies
+  `detect_container_runtime()` returns `"docker"` before running the tests.
+- **test-podman** — runs against the runner's bundled Podman.
+
+Both jobs rely on `conftest.py`'s autouse fixture that makes pytest `tmp_path`
+directories world-accessible. Containers run as a non-root image user (UID 1000);
+on CI the runner user is UID 1001, so without the fixture the container user cannot
+traverse or write mounted workspaces (Docker has no UID mapping; Podman's keep-id
+mapping is unreliable across versions).
+
 ## See also
 
 - [Maintenance](maintenance.md) — the workflows these tests protect

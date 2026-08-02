@@ -16,6 +16,26 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _container_writable_tmp_path(tmp_path: Path) -> None:
+    """Make pytest temp dirs accessible to the sandbox container user.
+
+    Container integration tests mount `tmp_path` workspaces into containers
+    that run as a non-root image user (UID 1000) with no host UID mapping on
+    Docker and keep-id mapping on Podman. pytest creates temp dirs owned by
+    the host user with mode 0700, so the container user can neither traverse
+    nor write them when the host UID differs (e.g. CI runner UID 1001).
+    Loosening the modes keeps the container tests engine- and UID-agnostic.
+    """
+    for path in (tmp_path, *tmp_path.parents):
+        if path != tmp_path and not path.name.startswith("pytest-"):
+            break
+        try:
+            path.chmod(0o777)
+        except OSError:
+            break
+
+
 @pytest.fixture
 def mock_container_runtime_docker():
     """Mock container runtime detection to return 'docker'."""
