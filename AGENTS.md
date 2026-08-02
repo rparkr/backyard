@@ -153,12 +153,11 @@ uv run ty check src/backyard/
 ## Documentation
 
 - User docs: `docs/` (zensical — `uv run zensical serve`). `zensical` is the successor to Material for Mkdocs
-- Design specs: `openspec/specs/` (spec-driven development)
+- Design knowledge: `knowledge/` (Open Knowledge Format bundle — the canonical design source, replaces the old `openspec/` specs)
 - Quickstart: `docs/quickstart.md`
 - API reference: `docs/api-reference.md`
 - Usage guide: `docs/usage-guide.md`
 - TUI guide: `docs/tui-guide.md`
-- Project design: `docs/design.md`
 
 ## Common Tasks
 
@@ -178,15 +177,14 @@ uv run ty check src/backyard/
 2. Add `_handle_*` method
 3. Add test in `tests/container/test_daemon.py`
 
-## Design Specs (openspec)
+## Design Knowledge (knowledge)
 
-See `openspec/specs/` for structured design documentation:
+See `knowledge/` (Open Knowledge Format bundle) for structured design documentation:
 
-- `architecture/` — Dual-backend architecture, file layout
-- `sandbox-api/` — Unified API design, error hierarchy
-- `container-daemon/` — Daemon/relay protocol, IPython replacement rationale
-- `monty-container-routing/` — Auto-routing, upgrade flow, history replay
-- `security-model/` — Defense layers, read-only mode, gVisor
+- `architecture/` — Dual-backend architecture, sandbox API, error hierarchy, routing, security
+- `execution/` — Monty + container backends, daemon protocol, sandbox shell, image, packages
+- `user-interface/` — TUI application, notebook, sidebar, settings, output, export
+- `operations/` — Testing, maintenance, limitations
 
 # Coding conventions
 - Use Conventional Commit message for git commits; commit messages should include a detailed description explaining _why_ the changes were made, creating a durable record that makes it easy to understand the codebase's evolution (e.g., when viewing git blame or commit history).
