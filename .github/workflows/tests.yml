@@ -69,13 +69,23 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
 
-      # GitHub's hosted runners include Podman by default; if we need a
-      # specific version, we can install it using:
-      # - name: Set up Podman
-      #   uses: redhat-actions/podman-install@main
+      # Ubuntu 24.04 runners bundle Podman 4.9.3, whose State.OOMKilled
+      # flag is unreliable for exec'd processes (fixed upstream in
+      # Podman 5.x) — that silently broke the memory-limit test. Install
+      # a current Podman release instead, and fail loudly if we ever end
+      # up back on an old one.
+      - name: Set up Podman
+        uses: redhat-actions/podman-install@main
 
-      - name: Check Podman version
-        run: podman --version
+      - name: Verify Podman version
+        run: |
+          VERSION="$(podman --version | sed 's/^podman version //')"
+          echo "Podman version: $VERSION"
+          MAJOR="${VERSION%%.*}"
+          if [ "$MAJOR" -lt 5 ]; then
+            echo "::error::Podman >= 5 required (State.OOMKilled is unreliable for exec'd processes before 5.x); got $VERSION"
+            exit 1
+          fi
 
       - name: Build Docker container image
         working-directory: src/backyard/container
