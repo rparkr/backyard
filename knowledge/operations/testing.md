@@ -70,7 +70,10 @@ once per container engine:
 - **test-docker** — removes Podman from `PATH` (runners ship it) so the library's
   podman-first detection selects the Docker engine, then verifies
   `detect_container_runtime()` returns `"docker"` before running the tests.
-- **test-podman** — runs against the runner's bundled Podman.
+- **test-podman** — installs a current Podman release
+  (`redhat-actions/podman-install`) and fails if the major version is below 5:
+  the runner-bundled Podman 4.9.3 does not set `State.OOMKilled` for exec'd
+  processes, which silently broke the memory-limit test.
 
 Both jobs rely on `conftest.py`'s autouse fixture that makes pytest `tmp_path`
 directories world-accessible. Containers run as a non-root image user (UID 1000);
