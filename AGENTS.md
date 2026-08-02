@@ -123,7 +123,7 @@ Runs as `docker exec -i <container> python3 /sandbox/relay.py`. Reads JSON from 
 
 - **Monty session limits**: `ResourceLimits` are set at session checkout time and immutable per session. To change limits, the session is closed and a new one is checked out from the pool via `dump_session()`/`load_session()`.
 - **Container restarts**: Toggling read-only mode restarts the container with different mount flags, then replays history.
-- **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent), falling back to the cgroup v2 `oom_kill` counter via `exec cat /sys/fs/cgroup/memory.events` (engines like Podman < 5 don't set the flag for exec'd processes).
+- **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent).
 - **`--userns=keep-id`**: Applied only for podman, not Docker (fixes volume write permissions with rootless podman).
 - **gVisor**: Auto-detected and used via `--runtime runsc`; no user config needed.
 
