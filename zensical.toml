@@ -53,7 +53,6 @@ nav = [
   { "Usage Guide" = "usage-guide.md" },
   { "TUI Guide" = "tui-guide.md" },
   { "API Reference" = "api-reference.md" },
-  { "Project Design" = "design.md" },
 ]
 
 # With the "extra_css" option you can add your own CSS styling to customize
