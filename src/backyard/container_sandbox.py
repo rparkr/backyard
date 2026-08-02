@@ -778,15 +778,34 @@ class ContainerSandbox:
     async def _was_container_oom_killed(self) -> bool:
         """Check if the container was killed by the OOM killer.
 
+        Checks the engine's `State.OOMKilled` flag first, then falls back to
+        reading the cgroup v2 `oom_kill` counter from inside the container.
+        The fallback covers engines (e.g. Podman < 5) that do not set
+        `State.OOMKilled` when an exec'd process such as the relay is killed,
+        even though the kill is charged to the container's cgroup.
+
         Returns:
-            True if the container's `State.OOMKilled` flag is set.
+            True if the container was OOM-killed.
         """
         if not self.container_id:
             return False
+        if await self._container_state_oom_killed(self.container_id):
+            return True
+        return await self._container_cgroup_oom_killed(self.container_id)
+
+    async def _container_state_oom_killed(self, container_id: str) -> bool:
+        """Read the engine's `State.OOMKilled` flag for the container.
+
+        Args:
+            container_id: The container to inspect.
+
+        Returns:
+            True if the flag is set to `"true"`.
+        """
         proc = await asyncio.create_subprocess_exec(
             self.container_runtime,
             "inspect",
-            self.container_id,
+            container_id,
             "--format",
             "{{.State.OOMKilled}}",
             stdout=asyncio.subprocess.PIPE,
@@ -794,6 +813,38 @@ class ContainerSandbox:
         )
         stdout, _ = await proc.communicate()
         return stdout.decode().strip() == "true"
+
+    async def _container_cgroup_oom_killed(self, container_id: str) -> bool:
+        """Read the cgroup v2 `oom_kill` counter from inside the container.
+
+        The relay process runs in the container's cgroup, so an OOM kill of
+        the relay is reflected in the container's `memory.events` file. On
+        cgroup v1 hosts the file does not exist and the check returns False,
+        preserving the previous behavior.
+
+        Args:
+            container_id: The container to inspect.
+
+        Returns:
+            True if the `oom_kill` counter is non-zero.
+        """
+        proc = await asyncio.create_subprocess_exec(
+            self.container_runtime,
+            "exec",
+            container_id,
+            "cat",
+            "/sys/fs/cgroup/memory.events",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, _ = await proc.communicate()
+        for line in stdout.decode("utf-8").splitlines():
+            if line.startswith("oom_kill "):
+                try:
+                    return int(line.split()[1]) > 0
+                except (IndexError, ValueError):
+                    return False
+        return False
 
     # ── OOM handling ───────────────────────────────────────────────────────────
 
