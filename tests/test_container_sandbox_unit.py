@@ -427,3 +427,105 @@ class TestContainerSandboxExternalFunctions:
                 external_functions={"print_fn": print},
             )
             assert result.success is True
+
+
+class TestContainerSandboxOomDetection:
+    """Tests for OOM kill detection (inspect flag + cgroup fallback)."""
+
+    def test_no_container_id_returns_false(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            assert await sb._was_container_oom_killed() is False
+
+        asyncio.run(test())
+
+    def test_inspect_flag_true_skips_cgroup_check(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            sb.container_id = "abc"
+            with (
+                patch.object(
+                    sb,
+                    "_container_state_oom_killed",
+                    new_callable=AsyncMock,
+                    return_value=True,
+                ),
+                patch.object(
+                    sb,
+                    "_container_cgroup_oom_killed",
+                    new_callable=AsyncMock,
+                ) as mock_cgroup,
+            ):
+                assert await sb._was_container_oom_killed() is True
+                mock_cgroup.assert_not_called()
+
+        asyncio.run(test())
+
+    def test_inspect_flag_false_falls_back_to_cgroup_counter(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            sb.container_id = "abc"
+            with (
+                patch.object(
+                    sb,
+                    "_container_state_oom_killed",
+                    new_callable=AsyncMock,
+                    return_value=False,
+                ),
+                patch.object(
+                    sb,
+                    "_container_cgroup_oom_killed",
+                    new_callable=AsyncMock,
+                    return_value=True,
+                ) as mock_cgroup,
+            ):
+                assert await sb._was_container_oom_killed() is True
+                mock_cgroup.assert_called_once_with("abc")
+
+        asyncio.run(test())
+
+    def test_inspect_flag_parsing(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            sb.container_id = "abc"
+            for raw, expected in [(b"true\n", True), (b"false\n", False)]:
+                mock_proc = AsyncMock()
+                mock_proc.communicate = AsyncMock(return_value=(raw, b""))
+                with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
+                    assert await sb._container_state_oom_killed("abc") is expected
+
+        asyncio.run(test())
+
+    def test_cgroup_events_with_oom_kill(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            mock_proc = AsyncMock()
+            mock_proc.communicate = AsyncMock(
+                return_value=(b"oom 0\noom_kill 1\noom_group_kill 0\n", b"")
+            )
+            with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
+                assert await sb._container_cgroup_oom_killed("abc") is True
+
+        asyncio.run(test())
+
+    def test_cgroup_events_without_oom_kill(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            mock_proc = AsyncMock()
+            mock_proc.communicate = AsyncMock(
+                return_value=(b"oom 0\noom_kill 0\n", b"")
+            )
+            with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
+                assert await sb._container_cgroup_oom_killed("abc") is False
+
+        asyncio.run(test())
+
+    def test_cgroup_events_missing_file(self):
+        async def test():
+            sb = ContainerSandbox(max_duration_sec=1)
+            mock_proc = AsyncMock()
+            mock_proc.communicate = AsyncMock(return_value=(b"", b"cat: error"))
+            with patch("asyncio.create_subprocess_exec", return_value=mock_proc):
+                assert await sb._container_cgroup_oom_killed("abc") is False
+
+        asyncio.run(test())
