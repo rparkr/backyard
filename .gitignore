@@ -1,5 +1,7 @@
 # Byte-compiled / cache
 __pycache__
+.cache/
+.ruff_cache/
 
 # Virtual environment
 .venv
@@ -19,3 +21,6 @@ logs/
 
 # Build artifacts for documentation site
 site/
+
+# Assets that are no longer needed in the documentation site
+docs/assets/archive/
