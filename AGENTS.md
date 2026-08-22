@@ -153,7 +153,7 @@ uv run ty check src/backyard/
 ## Documentation
 
 - User docs: `docs/` (zensical — `uv run zensical serve`). `zensical` is the successor to Material for Mkdocs
-- Design knowledge: `knowledge/` (Open Knowledge Format bundle — the canonical design source, replaces the old `openspec/` specs)
+- Design knowledge: `knowledge/` (Open Knowledge Format bundle — the canonical design source)
 - Quickstart: `docs/quickstart.md`
 - API reference: `docs/api-reference.md`
 - Usage guide: `docs/usage-guide.md`
