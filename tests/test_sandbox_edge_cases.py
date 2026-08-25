@@ -172,8 +172,63 @@ class TestCanRunInMonty:
         sb = Sandbox()
         try:
             result = sb._can_run_in_monty("class Foo: pass")
+            assert result.is_compatible is True
+        finally:
+            sb.close()
+
+    def test_class_inheritance_is_incompatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty("class Foo(Bar): pass")
             assert result.is_compatible is False
-            assert "Class" in result.reason
+            assert "Class inheritance" in result.reason
+        finally:
+            sb.close()
+
+    def test_method_decorator_is_incompatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty(
+                "class Foo:\n    @classmethod\n    def bar(cls): pass"
+            )
+            assert result.is_compatible is False
+            assert "Method decorator" in result.reason
+        finally:
+            sb.close()
+
+    def test_simple_class_with_method_is_compatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty("class Foo:\n    def bar(self): return 1")
+            assert result.is_compatible is True
+        finally:
+            sb.close()
+
+    def test_function_decorator_is_compatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty("@deco\ndef foo(): pass")
+            assert result.is_compatible is True
+        finally:
+            sb.close()
+
+    def test_collections_is_compatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty("from collections import deque")
+            assert result.is_compatible is True
+            result = sb._can_run_in_monty("import collections")
+            assert result.is_compatible is True
+        finally:
+            sb.close()
+
+    def test_itertools_is_compatible(self):
+        sb = Sandbox()
+        try:
+            result = sb._can_run_in_monty("import itertools")
+            assert result.is_compatible is True
+            result = sb._can_run_in_monty("from itertools import islice")
+            assert result.is_compatible is True
         finally:
             sb.close()
 
@@ -227,9 +282,9 @@ class TestCanRunInMonty:
         """A single incompatible feature triggers incompatibility."""
         sb = Sandbox()
         try:
-            result = sb._can_run_in_monty("import json\nclass Foo: pass\n1 + 1")
+            result = sb._can_run_in_monty("import json\nclass Foo(Bar): pass\n1 + 1")
             assert result.is_compatible is False
-            assert "Class" in result.reason
+            assert "Class inheritance" in result.reason
         finally:
             sb.close()
 
@@ -768,9 +823,18 @@ class TestMontyCompatibilityAst:
     def test_reason_and_ast_tree_both_present_for_class_def(self):
         sb = Sandbox()
         try:
-            compat = sb._can_run_in_monty("class Foo: pass")
+            compat = sb._can_run_in_monty("class Foo(Bar): pass")
             assert compat.is_compatible is False
-            assert "Class" in (compat.reason or "")
+            assert "Class inheritance" in (compat.reason or "")
+            assert compat.ast_tree is not None
+        finally:
+            sb.close()
+
+    def test_reason_and_ast_tree_for_simple_class_is_compatible(self):
+        sb = Sandbox()
+        try:
+            compat = sb._can_run_in_monty("class Foo: pass")
+            assert compat.is_compatible is True
             assert compat.ast_tree is not None
         finally:
             sb.close()

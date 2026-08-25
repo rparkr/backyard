@@ -7,8 +7,10 @@ authors = [{ name = "Ryan Parker" }]
 requires-python = ">=3.13"
 dependencies = [
     # Minimal Python interpreter for sandboxes, written in Rust.
-    # Lower bound becaused the API changed significantly in v0.0.19.
-    "pydantic-monty>=0.0.19",
+    # Lower bound because the API changed significantly in v0.0.20 (new
+    # `collections`/`itertools` modules, native `@dataclass`/`deque`/class
+    # support, and the `pydantic-monty` -> client+runtime split).
+    "pydantic-monty>=0.0.21",
 ]
 
 [project.urls]

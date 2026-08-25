@@ -9,7 +9,7 @@ Provides secure, stateful Python code execution via two backends:
 
 The unified `Sandbox` entrypoint auto-routes code to Monty for
 compatible code and transparently converts to a container (Docker/Podman) when unsupported
-features are detected (third-party imports, class definitions, etc.).
+features are detected (third-party imports, unsupported syntax, etc.).
 
 Usage:
     >>> from backyard import Sandbox

@@ -10,7 +10,7 @@ Backyard provides two backends that both maintain persistent state across code e
 
 | Backend | Execution | Isolation | Speed | Supports |
 |---------|-----------|-----------|-------|----------|
-| Monty | Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | limited set of stdlib modules (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`), basic Python syntax (variables, functions, loops, etc.), any arbitrary Python function via `external_functions` |
+| Monty | Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | stdlib modules `asyncio`, `collections` (`deque`, `Counter`, `defaultdict`, `namedtuple`), `dataclasses` (incl. native `@dataclass`), `datetime`, `itertools` (`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`, `cycle`), `json`, `math`, `os` (`listdir`, `stat`, etc.), `pathlib`, `re`, `sys`, `typing`; classes, function/class decorators, any arbitrary Python function via `external_functions` |
 | Container | Out-of-process (Docker/Podman) | Resource limits (CPU, memory, timeout), opt-in filesystem mounting | ~500ms per call | Any Python package, any feature |
 
 The `Sandbox` class starts with Monty by default and transparently converts to a container when the code requires features Monty cannot provide, automatically restoring state by replaying code-execution history.

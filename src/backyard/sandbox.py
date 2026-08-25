@@ -2,8 +2,8 @@
 
 `Sandbox` is the primary entrypoint for the backyard library. It delegates
 to `MontySandbox` for fast execution and converts to `ContainerSandbox`
-when the code requires features Monty does not support (third-party imports, class
-definitions, `del` statements, etc.).
+when the code requires features Monty does not support (third-party imports,
+class inheritance / method decorators, `match` / `del` statements, etc.).
 
 The `sandbox_type` parameter controls the routing behavior:
 
@@ -81,12 +81,16 @@ def _resolve_param(explicit: _T | None, env_default: _T) -> _T:
     return env_default if explicit is None else explicit
 
 
-# Modules confirmed to be importable inside pydantic-monty 0.0.18.
+# Modules confirmed to be importable inside pydantic-monty 0.0.21.
 # Only third-party packages or unsupported features require the container.
+# Added `collections` (deque, Counter, defaultdict, namedtuple) and
+# `itertools` (count, repeat, chain, islice, etc.) in v0.0.20.
 MONTY_SUPPORTED_MODULES = {
     "asyncio",
+    "collections",
     "dataclasses",
     "datetime",
+    "itertools",
     "json",
     "math",
     "os",
@@ -118,7 +122,8 @@ class Sandbox:
     """Unified stateful sandbox combining MontySandbox and ContainerSandbox.
 
     By default starts with MontySandbox and transparently converts to ContainerSandbox
-    when code requires features Monty does not support (classes, third-party imports, etc.).
+    when code requires features Monty does not support (third-party imports,
+    unsupported class patterns, etc.).
 
     The `sandbox_type` parameter controls routing:
     - `"auto"`: starts with Monty, converts to container when needed.
@@ -1084,18 +1089,41 @@ class Sandbox:
                         ast_tree=tree,
                     )
 
-            if isinstance(node, (ast.ClassDef, ast.Match, ast.Delete)):
-                feature = "Class"
-                if isinstance(node, ast.Match):
-                    feature = "Match"
-                elif isinstance(node, ast.Delete):
-                    feature = "Delete"
+            if isinstance(node, (ast.Match, ast.Delete)):
+                feature = "Match" if isinstance(node, ast.Match) else "Delete"
 
                 return MontyCompatibility(
                     is_compatible=False,
                     reason=f"Unsupported feature: {feature} declaration",
                     ast_tree=tree,
                 )
+
+            if isinstance(node, ast.ClassDef):
+                # Monty now supports simple class definitions (v0.0.19+),
+                # class decorators (v0.0.19), function decorators (v0.0.20),
+                # and native `@dataclass` (v0.0.20). Only inheritance /
+                # metaclasses and method decorators remain unsupported.
+                if node.bases or node.keywords:
+                    return MontyCompatibility(
+                        is_compatible=False,
+                        reason="Unsupported feature: Class inheritance",
+                        ast_tree=tree,
+                    )
+                # Method decorators (@classmethod, @staticmethod, @property)
+                # are not yet supported inside class bodies — walk the
+                # class subtree for any decorated method.
+                for sub in ast.walk(node):
+                    if sub is node:
+                        continue
+                    if (
+                        isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and sub.decorator_list
+                    ):
+                        return MontyCompatibility(
+                            is_compatible=False,
+                            reason="Unsupported feature: Method decorator",
+                            ast_tree=tree,
+                        )
 
         return MontyCompatibility(is_compatible=True, ast_tree=tree)
 

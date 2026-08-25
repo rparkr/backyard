@@ -34,13 +34,17 @@ detection, async-mode checks) to avoid re-parsing.
 2. **Syntax parse** — if `ast.parse()` raises `SyntaxError`, the code is treated as
    Monty-compatible so the error is reported naturally at execution time.
 3. **Imports** — any top-level import not in `MONTY_SUPPORTED_MODULES` → container.
-4. **Features** — `ast.ClassDef` (class definitions), `ast.Match` (pattern matching),
-   and `ast.Delete` (`del` statements) → container.
+   As of `pydantic-monty` `v0.0.21`, `collections` and `itertools` are supported.
+4. **Features** — `ast.Match` (pattern matching) and `ast.Delete` (`del`
+   statements) → container. Class definitions are now supported in Monty
+   (`v0.0.19`+ user-defined classes, `v0.0.20` native `@dataclass` and
+   decorators); only class inheritance/metaclasses and method decorators
+   (`@classmethod`/`@staticmethod`/`@property`) still route to the container.
 
 ```python
 MONTY_SUPPORTED_MODULES = {
-    "asyncio", "dataclasses", "datetime", "json", "math",
-    "os", "pathlib", "re", "sys", "typing",
+    "asyncio", "collections", "dataclasses", "datetime", "itertools",
+    "json", "math", "os", "pathlib", "re", "sys", "typing",
 }
 ```
 

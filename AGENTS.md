@@ -87,8 +87,8 @@ tests/
 
 Code is incompatible with Monty if it uses:
 - Lines > 65,535 characters
-- Modules not in `MONTY_SUPPORTED_MODULES` (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`)
-- Class definitions (`ast.ClassDef`)
+- Modules not in `MONTY_SUPPORTED_MODULES` (`asyncio`, `collections`, `dataclasses`, `datetime`, `itertools`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`) — `collections`/`itertools` added in `v0.0.20`
+- Class inheritance/metaclasses or method decorators (`@classmethod`/`@staticmethod`/`@property`); simple class definitions, class/function decorators, and native `@dataclass` stay in Monty as of `v0.0.20` (previously `ast.ClassDef` was blanket-rejected)
 - Pattern matching (`ast.Match`)
 - Delete statements (`ast.Delete`)
 

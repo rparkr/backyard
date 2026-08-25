@@ -13,11 +13,17 @@ Honest boundaries of the sandbox, so users and agents can plan around them.
 
 ## Monty backend
 
-- Supports only a small module set: `asyncio`, `dataclasses`, `datetime`, `json`,
-  `math`, `os`, `pathlib`, `re`, `sys`, `typing`. Anything else routes to the
-  container.
-- Rejects class definitions, `match` statements, `del` statements, and lines longer
-  than 65,535 characters.
+- Supports stdlib: `asyncio`, `collections` (`deque`, `Counter`, `defaultdict`,
+  `namedtuple`), `dataclasses` (incl. native `@dataclass`), `datetime`,
+  `itertools` (`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`,
+  `cycle`), `json`, `math`, `os` (`listdir`, `stat`, `mkdir`, `makedirs`,
+  `remove`/`unlink`, `rmdir`, `rename`/`replace`, `fspath` + POSIX constants),
+  `pathlib`, `re`, `sys`, `typing`. Anything else routes to the container.
+- Rejects `match` statements, `del` statements, lines longer than 65,535
+  characters, and (as of `v0.0.21`) class inheritance/metaclasses and method
+  decorators (`@classmethod`/`@staticmethod`/`@property`). Simple class
+  definitions, class/function decorators, and native `@dataclass` now stay in
+  Monty (`v0.0.20`).
 - Cannot write files or touch the real filesystem — `os`/`pathlib` calls are mediated
   by `RestrictedOSAccess` (see [RestrictedOSAccess](../execution/restricted-os-access.md)).
 - No third-party packages, no network, no subprocesses.

@@ -51,11 +51,17 @@ class TestSandbox:
         assert res.result == 30
 
     def test_sandbox_fallback_to_container_classes(self):
-        """Test fallback to container-backed sandbox for classes (unsupported by Monty)."""
+        """Test fallback to container for class inheritance (unsupported by Monty)."""
         sandbox = Sandbox()
         try:
+            # Simple class definitions now stay in Monty (v0.0.20); use
+            # inheritance to force a container fallback.
             code = textwrap.dedent("""
-                class MyClass:
+                class Base:
+                    def greet(self):
+                        return "base"
+
+                class MyClass(Base):
                     def greet(self):
                         return "Hello from the container sandbox!"
 
@@ -99,7 +105,9 @@ class TestSandbox:
             sandbox.run("y = 100")
             assert sandbox.active_sandbox_type == SandboxType.MONTY
 
-            res2 = sandbox.run("class Foo: pass\nprint(y + 20)")
+            # Simple `class Foo: pass` now stays in Monty; use inheritance
+            # to trigger container conversion.
+            res2 = sandbox.run("class Foo(Bar): pass\nprint(y + 20)")
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert "120" in res2.stdout
         finally:
@@ -160,8 +168,10 @@ class TestSandbox:
         def my_helper(x: int) -> int:
             return x * 2
 
+        # Use inheritance to force container fallback; simple classes now stay in Monty.
         code = textwrap.dedent("""
-            class Calculator:
+            class Base: pass
+            class Calculator(Base):
                 def __init__(self):
                     self.value = 0
 
@@ -215,9 +225,21 @@ class TestSandbox:
         """Test that sandbox_type='monty' raises SandboxNotSupportedError for incompatible code."""
         sandbox = Sandbox(sandbox_type=SandboxType.MONTY)
         try:
-            code = "class Foo: pass"
+            # Simple classes now work in Monty; use inheritance which still
+            # requires the container.
+            code = "class Foo(Bar): pass"
             with pytest.raises(SandboxNotSupportedError):
                 sandbox.run(code)
+        finally:
+            sandbox.close()
+
+    def test_monty_mode_simple_class_succeeds(self):
+        """Test that simple class definitions now succeed in Monty mode (v0.0.20)."""
+        sandbox = Sandbox(sandbox_type=SandboxType.MONTY)
+        try:
+            result = sandbox.run("class Foo: pass\nFoo.x = 1\nFoo.x")
+            assert result.success is True
+            assert result.result == 1
         finally:
             sandbox.close()
 
@@ -297,8 +319,9 @@ class TestSandbox:
 
             async def run():
                 res1 = await sandbox.run_async("print('monty execution')")
+                # Simple class now stays in Monty; use inheritance to force conversion
                 res2 = await sandbox.run_async(
-                    "class A: pass\nprint('container execution')"
+                    "class A(Base): pass\nprint('container execution')"
                 )
                 return res1, res2
 
@@ -351,7 +374,7 @@ class TestSandbox:
         sandbox = Sandbox(enable_network=True)
         try:
             sandbox.run("import json; print('monty')")
-            sandbox.run("class A: pass; print('container')")
+            sandbox.run("class A(Base): pass; print('container')")
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert sandbox.ping() is True
         finally:

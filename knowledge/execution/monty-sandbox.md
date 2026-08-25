@@ -17,7 +17,14 @@ is near-instant (cold start ~10 ms) and needs no container runtime.
 ## Architecture: pool and sessions
 
 `pydantic-monty` v0.0.19+ replaced the in-process `MontyRepl` with a **subprocess worker
-pool** and session-based API:
+pool** and session-based API. As of `v0.0.20`, the pool is async end-to-end on
+`tokio` (`PR #639`) and the session dump format was unified into a single
+`Dump` type (`PR #692`); `v0.0.21` split the PyPI distribution into
+`pydantic-monty` (metapackage) + `pydantic-monty-client`/`runtime` (`PR #678`)
+and versions the wire protocol independently (`PR #693`). The `backyard` code
+still uses the `AsyncMonty`/`AsyncMontySession` `feed_run` path, which remains
+compatible (`checkout` gains optional `type_check_format`/`type_check_color`
+but defaults keep the old call shape).
 
 - **`AsyncMonty` pool** — spawns Rust subprocess workers; created once per
   `MontySandbox` instance. `request_timeout` is set at construction and immutable.
@@ -93,17 +100,24 @@ history.
 
 ## Supported Python subset
 
-See [Monty Routing](../architecture/routing.md) for the compatibility rules. Monty
-supports a limited stdlib (`asyncio`, `dataclasses`, `datetime`, `json`, `math`, `os`,
-`pathlib`, `re`, `sys`, `typing`), no class definitions, no `match`, no `del`, and no
-package installation.
+See [Monty Routing](../architecture/routing.md) for the compatibility rules. As of
+`pydantic-monty` `v0.0.21`, Monty supports stdlib `asyncio`, `collections`
+(`deque`, `Counter`, `defaultdict`, `namedtuple`), `dataclasses` (including
+native `@dataclass` defined inside the sandbox), `datetime`, `itertools`
+(`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`, `cycle`),
+`json`, `math`, `os` (`listdir`, `stat`, `mkdir`, etc. + POSIX constants),
+`pathlib`, `re`, `sys`, `typing`; plus classes, class/function decorators
+(but not class inheritance/metaclasses or method decorators), `match` and
+`del` remain unsupported. No third-party package installation.
 
 ## Python 3.13 monkey-patch
 
 `pydantic-monty`'s `OSAccess._get_entry` crashes on empty path parts under Python 3.13
 (`*dir_parts, name = PurePosixPath(path).parts`). `monty_sandbox.py` applies a
-monkey-patch returning the tree root when `parts` is empty. A TODO marks it for removal
-once upstream fixes the issue.
+monkey-patch returning the tree root when `parts` is empty. Verified still needed
+on `v0.0.21`; mount confinement in `v0.0.20` now uses `cap-std` descriptors
+(`PR #669`) but did not fix this edge case. A TODO marks it for removal once
+upstream fixes the issue.
 
 ## Error mapping
 

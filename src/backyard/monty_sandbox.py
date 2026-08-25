@@ -65,6 +65,10 @@ logger = get_logger(__name__)
 # ── Monkey-patch pydantic-monty for Python 3.13 compatibility ──────────────
 # TODO: Review and remove after Monty releases an upstream fix for Python 3.13
 #       path-part handling. See: _monty.pyi OSAccess._get_entry signature.
+#       Verified still required on pydantic-monty 0.0.21 (PurePosixPath('').parts
+#       is () and upstream `_get_entry` does `*dir_parts, name = parts` which
+#       raises ValueError). Mount confinement now uses cap-std descriptors
+#       (v0.0.20 PR #669) but does not fix this Python 3.13 edge case.
 import pydantic_monty.os_access as _pm_os  # noqa: E402
 
 _orig_get_entry = _pm_os.OSAccess._get_entry
