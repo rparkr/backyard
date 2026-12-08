@@ -345,7 +345,12 @@ class ContainerSandbox:
 
     @property
     def module_mapping(self) -> dict[str, str]:
-        """Module-to-PyPI package name mapping, loaded on first access."""
+        """Module-to-PyPI package name mapping, loaded on first access.
+
+        Loading is optional and never blocks on the network: a stale mapping is
+        refreshed in the background (when enabled) while the cached mapping is
+        returned immediately.
+        """
         if self._module_mapping is None:
             self._module_mapping = load_module_mapping()
         return self._module_mapping
@@ -987,9 +992,12 @@ class ContainerSandbox:
 
         await self._start_container()
 
-        detected_deps = detect_dependencies(
-            code, self.module_mapping, ast_tree=ast_tree
-        )
+        # Load the (optional) module mapping off the event loop. It is only used
+        # to improve PyPI package-name accuracy, so it must never block code
+        # execution. `load_module_mapping` serves cached data and defers any
+        # stale-data refresh to a background thread.
+        mapping = await asyncio.to_thread(lambda: self.module_mapping)
+        detected_deps = detect_dependencies(code, mapping, ast_tree=ast_tree)
         all_deps = set(detected_deps)
         if dependencies:
             all_deps.update(dependencies)

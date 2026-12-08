@@ -1,5 +1,16 @@
 # Backyard Knowledge Update Log
 
+## 2026-12-08
+
+- **Decision**: Module mapping is now optional and off the execution hot path. Cached
+  data is served immediately and stale refreshes run in a background thread, opt-in via
+  `BACKYARD_REFRESH_MODULE_MAPPING=1`.
+- **Security**: `utils/fetch_mapping.py` parses the downloaded Marimo mapping with `ast`
+  instead of executing it inside a sandbox, removing both the unsafe `exec` and the
+  nested-sandbox call that deadlocked the shared background event loop.
+- **Invariant**: `utils/async_utils.py:run_sync()` rejects re-entrant calls from the
+  background loop thread instead of deadlocking.
+
 ## 2026-08-02
 
 - **Cleanup**: Removed remaining historical references from concepts carried over from

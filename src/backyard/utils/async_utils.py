@@ -29,6 +29,7 @@ class _AsyncLoopThread:
 
 _BACKGROUND_LOOP_LOCK = threading.Lock()
 _BACKGROUND_LOOP: asyncio.AbstractEventLoop | None = None
+_BACKGROUND_LOOP_THREAD_ID: int | None = None
 
 
 def get_background_loop() -> asyncio.AbstractEventLoop:
@@ -41,12 +42,28 @@ def get_background_loop() -> asyncio.AbstractEventLoop:
     Returns:
         The shared `asyncio.AbstractEventLoop` instance.
     """
-    global _BACKGROUND_LOOP
+    global _BACKGROUND_LOOP, _BACKGROUND_LOOP_THREAD_ID
     if _BACKGROUND_LOOP is None:
         with _BACKGROUND_LOOP_LOCK:
             if _BACKGROUND_LOOP is None:
-                _BACKGROUND_LOOP = _AsyncLoopThread().loop
+                loop_thread = _AsyncLoopThread()
+                _BACKGROUND_LOOP = loop_thread.loop
+                _BACKGROUND_LOOP_THREAD_ID = loop_thread.thread.ident
     return _BACKGROUND_LOOP
+
+
+def is_background_loop_thread() -> bool:
+    """Return whether the current thread runs the shared background loop.
+
+    Returns:
+        `True` when executing on the background loop's own thread,
+        otherwise `False`. This is used by `run_sync` to detect re-entrant
+        calls that would deadlock.
+    """
+    return (
+        _BACKGROUND_LOOP_THREAD_ID is not None
+        and threading.get_ident() == _BACKGROUND_LOOP_THREAD_ID
+    )
 
 
 def run_sync(coro: Any) -> Any:
@@ -59,8 +76,24 @@ def run_sync(coro: Any) -> Any:
         The return value of the coroutine.
 
     Raises:
+        RuntimeError: If called from the background loop's own thread. The
+            loop cannot make progress while its only thread blocks waiting
+            for a coroutine scheduled onto itself, so the call is rejected
+            instead of deadlocking.
         Any exception raised by the coroutine.
     """
     loop = get_background_loop()
+    if is_background_loop_thread():
+        # Blocking the loop's only thread to wait for work scheduled onto that
+        # same loop can never complete. Close the coroutine to suppress an
+        # "unawaited coroutine" warning before raising.
+        close = getattr(coro, "close", None)
+        if callable(close):
+            close()
+        raise RuntimeError(
+            "run_sync() cannot be called from the shared background event "
+            "loop thread; this would deadlock. Await the coroutine directly, "
+            "or run the blocking work in a separate thread."
+        )
     future = asyncio.run_coroutine_threadsafe(coro, loop)
     return future.result()

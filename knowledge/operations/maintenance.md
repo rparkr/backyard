@@ -35,8 +35,20 @@ through the cracks when a new error, option, or protocol message is added.
 ## Refreshing the module mapping
 
 `utils/module_mapping.json` maps module names to PyPI package names and is sourced from
-Marimo. `utils/fetch_mapping.py` fetches the latest source; refresh it when new popular
-packages appear and re-run the dependency tests.
+Marimo. `utils/fetch_mapping.py` downloads the upstream source, extracts the returned
+dictionary with `ast` (the downloaded code is never executed), and rewrites the JSON
+file. Refresh it manually when new popular packages appear, then re-run the dependency
+tests:
+
+```shell
+uv run python -m backyard.utils.fetch_mapping
+```
+
+The mapping is optional: it only translates import names to differently-named PyPI
+packages, and sandboxes fall back to the import name when it is missing or stale. Loading
+cached data never blocks execution. Automatic refresh of stale data is opt-in via
+`BACKYARD_REFRESH_MODULE_MAPPING=1`; when enabled it runs in a background thread so it
+can never block code execution.
 
 ## Config environment variables
 

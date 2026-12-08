@@ -6,7 +6,7 @@ import json
 import datetime
 from unittest.mock import patch, MagicMock
 
-
+import backyard.utils.dependencies as dependencies_module
 from backyard.utils.dependencies import (
     _clear_module_mapping_cache,
     detect_dependencies,
@@ -254,3 +254,108 @@ class TestDetectDependenciesWithAstTree:
         code = "import numpy"
         result = detect_dependencies(code, mapping, ast_tree=None)
         assert result == ["numpy"]
+
+
+class TestStaleMappingRefresh:
+    """Stale mapping refreshes must be opt-in and never block the caller."""
+
+    def setup_method(self) -> None:
+        _clear_module_mapping_cache()
+        dependencies_module._MAPPING_REFRESH_IN_FLIGHT = False
+
+    def teardown_method(self) -> None:
+        _clear_module_mapping_cache()
+        dependencies_module._MAPPING_REFRESH_IN_FLIGHT = False
+
+    def _write_mapping(self, tmp_path, *, weeks_old: int) -> "MagicMock":
+        fetched = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(
+            weeks=weeks_old
+        )
+        mapping_data = {
+            "_metadata": {"date_fetched": fetched.isoformat()},
+            "mapping": {"sklearn": "scikit-learn"},
+        }
+        mapping_file = tmp_path / "module_mapping.json"
+        mapping_file.write_text(json.dumps(mapping_data))
+        return MagicMock(joinpath=MagicMock(return_value=mapping_file))
+
+    def test_stale_mapping_returns_data_and_triggers_background_refresh(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("BACKYARD_REFRESH_MODULE_MAPPING", "1")
+        refreshes: list[bool] = []
+        monkeypatch.setattr(
+            dependencies_module,
+            "_refresh_mapping_in_background",
+            lambda: refreshes.append(True),
+        )
+
+        resources = self._write_mapping(tmp_path, weeks_old=4)
+        with patch("backyard.utils.dependencies.files", return_value=resources):
+            result = load_module_mapping()
+
+        # Stale data is served immediately; the refresh is deferred.
+        assert result == {"sklearn": "scikit-learn"}
+        assert refreshes == [True]
+
+    def test_stale_mapping_does_not_refresh_when_disabled(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("BACKYARD_REFRESH_MODULE_MAPPING", raising=False)
+        refreshes: list[bool] = []
+        monkeypatch.setattr(
+            dependencies_module,
+            "_refresh_mapping_in_background",
+            lambda: refreshes.append(True),
+        )
+
+        resources = self._write_mapping(tmp_path, weeks_old=4)
+        with patch("backyard.utils.dependencies.files", return_value=resources):
+            result = load_module_mapping()
+
+        assert result == {"sklearn": "scikit-learn"}
+        assert refreshes == []
+
+    def test_fresh_mapping_never_refreshes(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("BACKYARD_REFRESH_MODULE_MAPPING", "1")
+        refreshes: list[bool] = []
+        monkeypatch.setattr(
+            dependencies_module,
+            "_refresh_mapping_in_background",
+            lambda: refreshes.append(True),
+        )
+
+        resources = self._write_mapping(tmp_path, weeks_old=0)
+        with patch("backyard.utils.dependencies.files", return_value=resources):
+            load_module_mapping()
+
+        assert refreshes == []
+
+    def test_run_mapping_refresh_updates_cache_and_clears_flag(self, monkeypatch):
+        dependencies_module._MAPPING_REFRESH_IN_FLIGHT = True
+        monkeypatch.setattr(
+            dependencies_module,
+            "fetch_mapping",
+            lambda return_mapping=False: {"a": "b"},
+        )
+
+        dependencies_module._run_mapping_refresh()
+
+        assert dependencies_module._MODULE_MAPPING_CACHE == {"a": "b"}
+        assert dependencies_module._MAPPING_REFRESH_IN_FLIGHT is False
+
+    def test_background_refresh_is_deduplicated(self, monkeypatch):
+        started: list[object] = []
+
+        class _FakeThread:
+            def __init__(self, target, name, daemon):
+                started.append(target)
+
+            def start(self) -> None:
+                # Deliberately do not run the worker; we only assert the guard.
+                pass
+
+        monkeypatch.setattr(dependencies_module.threading, "Thread", _FakeThread)
+
+        dependencies_module._refresh_mapping_in_background()
+        dependencies_module._refresh_mapping_in_background()
+
+        assert len(started) == 1
