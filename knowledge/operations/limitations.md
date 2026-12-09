@@ -33,6 +33,9 @@ Honest boundaries of the sandbox, so users and agents can plan around them.
 - Cannot write files or touch the real filesystem — `os`/`pathlib` calls are mediated
   by `RestrictedOSAccess` (see [RestrictedOSAccess](../execution/restricted-os-access.md)).
 - No third-party packages, no network, no subprocesses.
+- The feed-duration clock pauses while suspended on host calls, so a hanging
+  external function is not bounded by `max_duration_sec`; bound host functions
+  yourself. Captured stdout is capped at 10 MiB per execution.
 - Results must be JSON-serializable; arbitrary objects are rejected.
 
 ## Container backend

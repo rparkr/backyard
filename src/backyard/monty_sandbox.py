@@ -214,6 +214,10 @@ class RestrictedOSAccess(pydantic_monty.OSAccess):
         return super().dispatch(function_name, args, kwargs, is_async=is_async)
 
 
+_MAX_CAPTURED_STDOUT_CHARS = 10 * 1024 * 1024
+"""Cap on captured stdout per execution (matches Monty's collector default)."""
+
+
 _SENTINEL = object()
 
 
@@ -623,10 +627,19 @@ class MontySandbox:
         )
         os_access = self._setup_os_access(env_vars)
         print_statements: list[str] = []
+        captured_chars = 0
 
         def capture_print(output_type: str, s: str) -> None:
-            if output_type == "stdout" and s.strip():
-                print_statements.append(s.rstrip("\n"))
+            nonlocal captured_chars
+            if output_type != "stdout" or not s.strip():
+                return
+            # Bound host-side memory: untrusted code can print far more than
+            # its sandbox heap allows. Excess chunks are dropped (the same
+            # 10 MiB budget Monty's collectors and the container relay use).
+            if captured_chars >= _MAX_CAPTURED_STDOUT_CHARS:
+                return
+            captured_chars += len(s)
+            print_statements.append(s.rstrip("\n"))
 
         return (
             start_time,
