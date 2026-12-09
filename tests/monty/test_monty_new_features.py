@@ -73,13 +73,24 @@ class TestClassDefinitions:
         finally:
             sb.close()
 
-    def test_class_inheritance_is_rejected(self):
+    def test_class_inheritance(self):
         sb = MontySandbox()
         try:
-            result = sb.run("class Foo(Bar): pass")
-            assert result.failed is True
-            assert result.errors is not None
-            assert "inheritance" in result.errors[0].message.lower()
+            result = sb.run(
+                textwrap.dedent("""
+                class Bar:
+                    def value(self):
+                        return 21
+
+                class Foo(Bar):
+                    def doubled(self):
+                        return self.value() * 2
+
+                Foo().doubled()
+            """)
+            )
+            assert result.success is True
+            assert result.result == 42
         finally:
             sb.close()
 

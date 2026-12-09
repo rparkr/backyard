@@ -36,6 +36,23 @@ class SandboxRuntimeError(SandboxError):
     pass
 
 
+class SandboxTypeCheckError(SandboxError):
+    """Raised when static type checking rejects sandboxed code."""
+
+    pass
+
+
+class SandboxConversionError(SandboxError):
+    """Raised when a host value cannot cross the sandbox boundary.
+
+    This typically means an unsupported object (such as a plain dataclass or
+    Pydantic model instance) was passed as an input or returned from an
+    external function without an explicit `ClassInstance` wrapper.
+    """
+
+    pass
+
+
 class SandboxNotSupportedError(SandboxError):
     """Raised when code uses features not supported by the sandbox (e.g., Monty)."""
 

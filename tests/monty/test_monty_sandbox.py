@@ -70,6 +70,60 @@ class TestMontySandbox:
         assert result.timed_out is True
         assert result.exit_code == 124
 
+    def test_per_call_time_limit(self):
+        """A per-call duration override is enforced inside the sandbox."""
+        sandbox = MontySandbox(max_duration_sec=10)
+        result = sandbox.run("sum(range(1_000_000_000))", max_duration_sec=0.1)
+
+        assert result.failed is True
+        assert result.timed_out is True
+        assert result.exit_code == 124
+
+    def test_per_call_time_limit_preserves_state(self):
+        """Changing the feed duration limit keeps session globals."""
+        sandbox = MontySandbox(max_duration_sec=10)
+        sandbox.run("x = 123")
+        result = sandbox.run("x + 1", max_duration_sec=5)
+        assert result.success is True
+        assert result.result == 124
+        result = sandbox.run("x + 2")
+        assert result.success is True
+        assert result.result == 125
+
+    def test_unwrapped_dataclass_input_is_conversion_error(self):
+        """Plain dataclass inputs require an explicit `ClassInstance` wrapper."""
+        from dataclasses import dataclass
+
+        from backyard import SandboxConversionError
+
+        @dataclass
+        class Point:
+            x: int
+            y: int
+
+        sandbox = MontySandbox()
+        result = sandbox.run("p.x", p=Point(1, 2))
+        assert result.failed is True
+        assert isinstance(result.errors[0], SandboxConversionError)
+
+    def test_wrapped_dataclass_input(self):
+        """A `ClassInstance`-wrapped dataclass is readable in the sandbox."""
+        from dataclasses import dataclass
+
+        from backyard import ClassInstance
+
+        @dataclass
+        class Point:
+            x: int
+            y: int
+
+        sandbox = MontySandbox()
+        result = sandbox.run(
+            "p.x + p.y", p=ClassInstance(Point(3, 4), eager_attrs="all")
+        )
+        assert result.success is True
+        assert result.result == 7
+
     def test_allocation_limit(self):
         """Test memory limit enforcement (replaces removed max_allocations)."""
         sandbox = MontySandbox(max_memory_mb=1)

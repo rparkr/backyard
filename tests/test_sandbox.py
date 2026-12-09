@@ -51,11 +51,11 @@ class TestSandbox:
         assert res.result == 30
 
     def test_sandbox_fallback_to_container_classes(self):
-        """Test fallback to container for class inheritance (unsupported by Monty)."""
+        """Test fallback to container when class code also uses a `del` statement."""
         sandbox = Sandbox()
         try:
-            # Simple class definitions now stay in Monty (v0.0.20); use
-            # inheritance to force a container fallback.
+            # Class inheritance is supported in Monty 1.7, so use a `del`
+            # statement to force a container fallback.
             code = textwrap.dedent("""
                 class Base:
                     def greet(self):
@@ -66,6 +66,8 @@ class TestSandbox:
                         return "Hello from the container sandbox!"
 
                 obj = MyClass()
+                unused = 1
+                del unused
                 print(obj.greet())
             """)
             result = sandbox.run(code)
@@ -105,11 +107,44 @@ class TestSandbox:
             sandbox.run("y = 100")
             assert sandbox.active_sandbox_type == SandboxType.MONTY
 
-            # Simple `class Foo: pass` now stays in Monty; use inheritance
-            # to trigger container conversion.
-            res2 = sandbox.run("class Foo(Bar): pass\nprint(y + 20)")
+            # Class inheritance now stays in Monty; use a `del` statement to
+            # trigger container conversion.
+            res2 = sandbox.run("unused = 1\ndel unused\nprint(y + 20)")
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert "120" in res2.stdout
+        finally:
+            sandbox.close()
+
+    def test_failed_cell_mutations_replay_to_container(self):
+        """A cell that raised after assigning still replays its partial state."""
+        sandbox = Sandbox()
+        try:
+            sandbox.run("y = 100")
+            failed = sandbox.run("z = y + 1\n1 / 0")
+            assert failed.failed is True
+            # The assignment before the error persists in the Monty session.
+            assert sandbox.run("z").result == 101
+
+            res = sandbox.run("unused = 1\ndel unused\nprint(z)")
+            assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+            assert "101" in res.stdout
+        finally:
+            sandbox.close()
+
+    def test_auto_conversion_blocked_after_external_functions(self):
+        """Replay would re-invoke host functions, so auto-conversion is refused."""
+        calls: list[int] = []
+
+        def helper(x: int) -> int:
+            calls.append(x)
+            return x
+
+        sandbox = Sandbox()
+        try:
+            sandbox.run("helper(1)", external_functions={"helper": helper})
+            with pytest.raises(SandboxNotSupportedError):
+                sandbox.run("unused = 1\ndel unused")
+            assert sandbox.active_sandbox_type == SandboxType.MONTY
         finally:
             sandbox.close()
 
@@ -168,7 +203,7 @@ class TestSandbox:
         def my_helper(x: int) -> int:
             return x * 2
 
-        # Use inheritance to force container fallback; simple classes now stay in Monty.
+        # Use a `del` statement to force container fallback; classes stay in Monty.
         code = textwrap.dedent("""
             class Base: pass
             class Calculator(Base):
@@ -179,6 +214,8 @@ class TestSandbox:
                     return my_helper(x)
 
             calc = Calculator()
+            unused = 1
+            del unused
             print(calc.compute(6))
         """)
         sandbox = Sandbox()
@@ -225,9 +262,9 @@ class TestSandbox:
         """Test that sandbox_type='monty' raises SandboxNotSupportedError for incompatible code."""
         sandbox = Sandbox(sandbox_type=SandboxType.MONTY)
         try:
-            # Simple classes now work in Monty; use inheritance which still
-            # requires the container.
-            code = "class Foo(Bar): pass"
+            # Class inheritance works in Monty; use a `del` statement, which
+            # still requires the container.
+            code = "unused = 1\ndel unused"
             with pytest.raises(SandboxNotSupportedError):
                 sandbox.run(code)
         finally:
@@ -319,9 +356,10 @@ class TestSandbox:
 
             async def run():
                 res1 = await sandbox.run_async("print('monty execution')")
-                # Simple class now stays in Monty; use inheritance to force conversion
+                # Classes and inheritance stay in Monty; use a `del`
+                # statement to force conversion.
                 res2 = await sandbox.run_async(
-                    "class A(Base): pass\nprint('container execution')"
+                    "unused = 1\ndel unused\nprint('container execution')"
                 )
                 return res1, res2
 
@@ -374,7 +412,7 @@ class TestSandbox:
         sandbox = Sandbox(enable_network=True)
         try:
             sandbox.run("import json; print('monty')")
-            sandbox.run("class A(Base): pass; print('container')")
+            sandbox.run("unused = 1\ndel unused; print('container')")
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert sandbox.ping() is True
         finally:

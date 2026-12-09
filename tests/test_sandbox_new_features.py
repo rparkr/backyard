@@ -143,14 +143,13 @@ class TestUnifiedSandboxStaysInMonty:
         finally:
             sb.close()
 
-    def test_inheritance_still_routes_to_container(self):
+    def test_inheritance_stays_in_monty(self):
         sb = Sandbox()
         try:
             compat = sb._can_run_in_monty("class Foo(Bar): pass")
-            assert compat.is_compatible is False
-            assert "Class inheritance" in compat.reason
+            assert compat.is_compatible is True
             target, _ = sb._resolve_target_type("class Foo(Bar): pass")
-            assert target == SandboxType.CONTAINER
+            assert target == SandboxType.MONTY
         finally:
             sb.close()
 

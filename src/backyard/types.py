@@ -105,8 +105,6 @@ class SandboxInput:
         type_check_stubs: The type stubs to use for type checking code and external
             functions.
             Applies to `MontySandbox` only.
-        dataclass_registry: A list of dataclasses to register with the type checker.
-            Applies to `MontySandbox` only.
         max_duration_sec: Override the sandbox's default max duration for this execution.
         max_memory_mb: Override the sandbox's default max memory for this execution.
     """
@@ -123,7 +121,6 @@ class SandboxInput:
     inputs: dict[str, Any] | None = None
     type_check: bool = False
     type_check_stubs: str | None = None
-    dataclass_registry: list[type[Any]] | None = None
 
     # Per-call overrides
     max_duration_sec: float | None = None

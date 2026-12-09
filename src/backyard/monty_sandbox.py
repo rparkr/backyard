@@ -12,9 +12,6 @@ Key features:
   - File change tracking
   - External function calling (runs outside of the sandbox)
   - Optional type checking
-
-The module also applies a monkey-patch to `pydantic-monty`'s OS access layer
-for compatibility with Python 3.13.
 """
 
 from __future__ import annotations
@@ -29,8 +26,11 @@ import pydantic_monty
 from pydantic_monty import (
     AsyncMonty,
     AsyncMontySession,
-    MontyCrashedError,
     MontyConversionError,
+    MontyCrashedError,
+    MontyRuntimeError,
+    MontySyntaxError,
+    MontyTypingError,
 )
 
 from backyard.utils import (
@@ -45,12 +45,15 @@ from backyard.utils import (
     split_workspace_paths,
 )
 from backyard.errors import (
+    SandboxConversionError,
     SandboxError,
     SandboxMemoryError,
     SandboxNotSupportedError,
     SandboxPermissionError,
     SandboxRuntimeError,
+    SandboxSyntaxError,
     SandboxTimeoutError,
+    SandboxTypeCheckError,
 )
 from backyard.types import (
     FileChanges,
@@ -60,30 +63,6 @@ from backyard.types import (
 )
 
 logger = get_logger(__name__)
-
-
-# ── Monkey-patch pydantic-monty for Python 3.13 compatibility ──────────────
-# TODO: Review and remove after Monty releases an upstream fix for Python 3.13
-#       path-part handling. See: _monty.pyi OSAccess._get_entry signature.
-#       Verified still required on pydantic-monty 0.0.21 (PurePosixPath('').parts
-#       is () and upstream `_get_entry` does `*dir_parts, name = parts` which
-#       raises ValueError). Mount confinement now uses cap-std descriptors
-#       (v0.0.20 PR #669) but does not fix this Python 3.13 edge case.
-import pydantic_monty.os_access as _pm_os  # noqa: E402
-
-_orig_get_entry = _pm_os.OSAccess._get_entry
-
-
-def _patched_get_entry(self, path: PurePosixPath) -> Any:
-    """Monkey-patch for `OSAccess._get_entry` to handle empty path parts on Python 3.13."""
-    parts = PurePosixPath(path).parts
-    if not parts:
-        return self._tree
-    return _orig_get_entry(self, path)
-
-
-_pm_os.OSAccess._get_entry = _patched_get_entry
-# ── End monkey-patch ────────────────────────────────────────────────────────
 
 
 def _collect_ignore_patterns(workspace_dirs: list[Path]) -> frozenset[GitIgnorePattern]:
@@ -160,11 +139,32 @@ class RestrictedOSAccess(pydantic_monty.OSAccess):
         self._ignore_patterns = ignore_patterns
         self._readonly = readonly
 
+    def _get_entry(self, path: PurePosixPath, *, strict: bool = True) -> Any:
+        """Look up a virtual-filesystem entry, treating an empty path as the root.
+
+        Upstream `OSAccess._get_entry` unpacks `PurePosixPath(path).parts`,
+        which is empty for `''` and `'.'` and raises `ValueError`. Those paths
+        denote the filesystem root, so return the root directory's contents
+        instead of failing.
+
+        Args:
+            path: The virtual path to look up.
+            strict: Passed through to the upstream lookup.
+
+        Returns:
+            The tree node or file at `path`, or `None` when it does not exist.
+        """
+        if not PurePosixPath(path).parts:
+            return self._tree["/"]
+        return super()._get_entry(path, strict=strict)
+
     def dispatch(
         self,
-        function_name: Any,
+        function_name: pydantic_monty.OsFunction,
         args: tuple[Any, ...],
         kwargs: dict[str, Any] | None = None,
+        *,
+        is_async: bool = False,
     ) -> Any:
         """Intercept filesystem operations to enforce read-only mode and ignore rules.
 
@@ -172,6 +172,7 @@ class RestrictedOSAccess(pydantic_monty.OSAccess):
             function_name: The name of the filesystem operation (e.g. `"write"`).
             args: Positional arguments to the operation.
             kwargs: Keyword arguments to the operation.
+            is_async: Whether the caller can await a coroutine answer.
 
         Returns:
             The result of the underlying filesystem operation.
@@ -210,7 +211,7 @@ class RestrictedOSAccess(pydantic_monty.OSAccess):
                         raise FileNotFoundError(
                             f"Permission denied: Accessing hidden path {val}"
                         )
-        return super().dispatch(function_name, args, kwargs)
+        return super().dispatch(function_name, args, kwargs, is_async=is_async)
 
 
 _SENTINEL = object()
@@ -269,15 +270,22 @@ class MontySandbox:
         self._pool_is_entered: bool = False
         self._readonly = readonly
 
+        # `MountDir` opens a host-directory handle at construction, so mounts
+        # are built once, reused across feeds, and rebuilt only when the
+        # read-only mode (fixed at construction) changes.
+        self._mounts: list[pydantic_monty.MountDir] | None = None
+        self._mounts_readonly: bool | None = None
+
         dirs, input_files = split_workspace_paths(workspace or [])
         self.workspace_dirs: list[Path] = dirs
         self.input_files: list[Path] = input_files
 
         self._session_last_max_memory_mb: int | None | object = _SENTINEL
         self._session_last_max_recursion_depth: int | None | object = _SENTINEL
+        self._session_last_max_duration_sec: float | None | object = _SENTINEL
         self._session_type_check: bool = False
         self._session_type_check_stubs: str | None = None
-        self._session_dataclass_registry: list[type[Any]] | None = None
+        self._session_needs_cwd: bool = True
 
     @property
     def max_duration_sec(self) -> float | None:
@@ -316,6 +324,7 @@ class MontySandbox:
         dirs, input_files = split_workspace_paths(paths)
         self.workspace_dirs = dirs
         self.input_files = input_files
+        self._close_mounts()
 
     def __repr__(self) -> str:
         return (
@@ -333,15 +342,17 @@ class MontySandbox:
 
     @readonly.setter
     def readonly(self, value: bool) -> None:
-        self._readonly = value
+        if value != self._readonly:
+            self._readonly = value
+            self._close_mounts()
 
     def grant_write_access(self) -> None:
         """Switch to read-write mode, allowing filesystem modifications."""
-        self._readonly = False
+        self.readonly = False
 
     def revoke_write_access(self) -> None:
         """Switch to read-only mode, blocking filesystem modifications."""
-        self._readonly = True
+        self.readonly = True
 
     def clear(self) -> None:
         """Reset the session, discarding all execution state.
@@ -367,9 +378,11 @@ class MontySandbox:
             except Exception:
                 pass
             self._session = None
+        self._session_needs_cwd = True
 
     async def _close_all_async(self) -> None:
         await self._close_session_async()
+        self._close_mounts()
         pool = self._pool
         if pool is not None and self._pool_is_entered:
             try:
@@ -381,8 +394,11 @@ class MontySandbox:
 
     async def _enter_pool_async(self) -> AsyncMonty:
         if self._pool is None:
+            # No pool-level `request_timeout`: exceeding it kills the worker.
+            # Feed duration is enforced inside the sandbox via
+            # `max_feed_duration_secs`, which raises a catchable
+            # `TimeoutError` and leaves the session recoverable by discard.
             self._pool = AsyncMonty(
-                request_timeout=self.config.max_duration_sec,
                 min_processes=1,
             )
         pool = self._pool
@@ -393,76 +409,111 @@ class MontySandbox:
 
     async def _get_session_async(
         self,
+        max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
-        dataclass_registry: list[type[Any]] | None = None,
     ) -> AsyncMontySession:
-        """Get or create a Monty session, recreating if limits or type-check settings changed.
+        """Get or create a Monty session, applying per-call limits.
 
-        The session is checked out from a Monty subprocess pool.  Resource
-        limits are set at checkout time and are immutable for the session's
-        lifetime — to apply new limits we close the current session and
-        check out a fresh one.
+        The session is checked out from a Monty subprocess pool. Resource
+        limits are fixed at checkout time, so a per-call override requires a
+        fresh checkout. When only limits change, the current session is
+        dumped and restored into the new checkout so globals and definitions
+        survive without re-executing code (and its host side effects).
+        Type-check changes start a fresh session, because the type checker's
+        accumulated context is not part of the dump.
 
         Args:
+            max_duration_sec: Override per-call feed duration limit.
             max_memory_mb: Override per-call memory limit.
             type_check: Enable type checking.
             type_check_stubs: Type stub source for type checking.
-            dataclass_registry: Dataclass types to register with the type checker.
 
         Returns:
             A configured `AsyncMontySession` instance.
         """
         pool = await self._enter_pool_async()
 
+        duration = (
+            max_duration_sec
+            if max_duration_sec is not None
+            else self.config.max_duration_sec
+        )
         memory = (
             max_memory_mb if max_memory_mb is not None else self.config.max_memory_mb
         )
         memory_bytes = int(memory * 1024 * 1024) if memory is not None else None
 
-        recusion = self.config.max_recursion_depth
+        recursion = self.config.max_recursion_depth
 
         limits_changed = self._session is not None and (
             memory_bytes != self._session_last_max_memory_mb
-            or recusion != self._session_last_max_recursion_depth
+            or recursion != self._session_last_max_recursion_depth
+            or duration != self._session_last_max_duration_sec
         )
         type_changed = self._session is not None and (
             type_check != self._session_type_check
             or type_check_stubs != self._session_type_check_stubs
-            or dataclass_registry != self._session_dataclass_registry
         )
 
         if self._session is not None and not limits_changed and not type_changed:
             return self._session
 
+        state: bytes | None = None
+        if self._session is not None and limits_changed and not type_changed:
+            try:
+                state = await self._session.dump()
+            except Exception:
+                # A dump can fail for an unhealthy session; fall back to a
+                # fresh session rather than keeping the old one.
+                state = None
+
         await self._close_session_async()
 
-        limits = self._get_monty_resource_limits(max_memory_mb=max_memory_mb)
+        limits = self._get_monty_resource_limits(
+            max_duration_sec=max_duration_sec,
+            max_memory_mb=max_memory_mb,
+        )
         session = pool.checkout(
             limits=limits,
             type_check=type_check,
             type_check_stubs=type_check_stubs,
-            dataclass_registry=dataclass_registry,
         )
         self._session = await session.__aenter__()
+        if state is not None:
+            try:
+                await self._session.load_session(state)
+            except Exception:
+                pass
         self._session_type_check = type_check
         self._session_type_check_stubs = type_check_stubs
-        self._session_dataclass_registry = dataclass_registry
         self._session_last_max_memory_mb = memory_bytes
-        self._session_last_max_recursion_depth = recusion
+        self._session_last_max_recursion_depth = recursion
+        self._session_last_max_duration_sec = duration
+        self._session_needs_cwd = True
 
         return self._session
 
-    def _setup_mounts(self) -> list[pydantic_monty.MountDir]:
-        """Configure virtual mounts for workspace directories.
+    def _get_mounts(self) -> list[pydantic_monty.MountDir]:
+        """Return cached mounts for the current workspace and read-only mode.
+
+        `MountDir` opens the host directory at construction and is designed
+        to be built once and reused across feeds; rebuilding per run wastes
+        a file-descriptor open and risks overlapping-mount errors. Mounts
+        are rebuilt only when the read-only mode changes, because `mode` is
+        fixed at construction time.
 
         Returns:
             A list of `pydantic_monty.MountDir` objects mapping host
             directories to `/sandbox/<dir_name>` in the sandbox.
         """
-        mounts: list[pydantic_monty.MountDir] = []
+        if self._mounts is not None and self._mounts_readonly == self._readonly:
+            return self._mounts
+
+        self._close_mounts()
         mode = "read-only" if self._readonly else "read-write"
+        mounts: list[pydantic_monty.MountDir] = []
         for d in self.workspace_dirs:
             if d.exists() and d.is_dir():
                 mounts.append(
@@ -472,7 +523,19 @@ class MontySandbox:
                         mode=mode,
                     )
                 )
+        self._mounts = mounts
+        self._mounts_readonly = self._readonly
         return mounts
+
+    def _close_mounts(self) -> None:
+        """Close and forget any cached mounts, releasing host directory handles."""
+        for mount in self._mounts or []:
+            try:
+                mount.close()
+            except Exception:
+                pass
+        self._mounts = None
+        self._mounts_readonly = None
 
     def _setup_os_access(self, env_vars: dict[str, str] | None) -> RestrictedOSAccess:
         """Configure the OS access layer with file mounts, environment, and ignore patterns.
@@ -497,9 +560,11 @@ class MontySandbox:
             except Exception as e:
                 logger.warning(f"Failed to read input file {path}: {e}")
 
+        # Input files live directly under `/sandbox`, matching the container
+        # backend's layout. `root_dir` is only the base for relative
+        # memory-file paths at construction; it does not set the sandbox
+        # working directory (see the explicit `cwd=` passed to `feed_run`).
         root_dir = "/sandbox"
-        if self.workspace_dirs:
-            root_dir = f"/sandbox/{self.workspace_dirs[0].name}"
 
         ignore_patterns = _collect_ignore_patterns(self.workspace_dirs)
         return RestrictedOSAccess(
@@ -521,7 +586,6 @@ class MontySandbox:
         external_functions: dict[str, Callable] | None,
         type_check: bool,
         type_check_stubs: str | None,
-        dataclass_registry: list[type[Any]] | None,
         kwargs: dict[str, Any],
     ) -> SandboxInput:
         return SandboxInput(
@@ -531,7 +595,6 @@ class MontySandbox:
             inputs=kwargs,
             type_check=type_check,
             type_check_stubs=type_check_stubs,
-            dataclass_registry=dataclass_registry,
             max_duration_sec=max_duration_sec,
             max_memory_mb=max_memory_mb,
         )
@@ -539,11 +602,11 @@ class MontySandbox:
     async def _prepare_execution_async(
         self,
         code: str,
+        max_duration_sec: float | None,
         max_memory_mb: int | None,
         env_vars: dict[str, str] | None,
         type_check: bool,
         type_check_stubs: str | None,
-        dataclass_registry: list[type[Any]] | None,
     ):
         """Set up common execution environment.
 
@@ -553,10 +616,10 @@ class MontySandbox:
         start_time = datetime.datetime.now(datetime.timezone.utc)
         file_tracker = FileChangesTracker(self.workspace_dirs)
         session = await self._get_session_async(
+            max_duration_sec=max_duration_sec,
             max_memory_mb=max_memory_mb,
             type_check=type_check,
             type_check_stubs=type_check_stubs,
-            dataclass_registry=dataclass_registry,
         )
         os_access = self._setup_os_access(env_vars)
         print_statements: list[str] = []
@@ -609,7 +672,6 @@ class MontySandbox:
         external_functions: dict[str, Callable] | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
-        dataclass_registry: list[type[Any]] | None = None,
         ast_tree: ast.Module | None = None,
         **kwargs: Any,
     ) -> SandboxExecution:
@@ -619,22 +681,19 @@ class MontySandbox:
         From an async context, prefer calling `run_async()` directly to
         avoid blocking the event loop.
 
-        Per-call `max_duration_sec` is not enforced per-feed in Monty
-        mode — it is set at the pool level via `request_timeout`.  The
-        parameter is accepted for API consistency with the container
-        backend but does not override the sandbox-level timeout.
+        Per-call `max_duration_sec` is enforced inside Monty via
+        `max_feed_duration_secs`. Changing it dumps and reloads the session
+        with the new limit, so globals and definitions persist.
 
         Args:
             code: Python source code to execute.
-            max_duration_sec: Ignored in Monty mode (pool-level timeout
-                applies). Kept for API consistency.
+            max_duration_sec: Override the per-call feed duration limit.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
             external_functions: Mapping of name to callable for injecting
                 into the sandbox namespace.
             type_check: Enable type checking.
             type_check_stubs: Type stub source for type checking.
-            dataclass_registry: Dataclass types for the type checker.
             **kwargs: Additional named inputs injected into the sandbox
                 namespace (e.g. `x=1, y=2`).
 
@@ -656,7 +715,6 @@ class MontySandbox:
                 external_functions=external_functions,
                 type_check=type_check,
                 type_check_stubs=type_check_stubs,
-                dataclass_registry=dataclass_registry,
                 ast_tree=ast_tree,
                 **kwargs,
             )
@@ -673,7 +731,6 @@ class MontySandbox:
         external_functions: dict[str, Callable] | None = None,
         type_check: bool = False,
         type_check_stubs: str | None = None,
-        dataclass_registry: list[type[Any]] | None = None,
         ast_tree: ast.Module | None = None,
         **kwargs: Any,
     ) -> SandboxExecution:
@@ -682,21 +739,18 @@ class MontySandbox:
         Uses `AsyncMontySession.feed_run` which supports mount
         directories and OS access layers.
 
-        Per-call `max_duration_sec` is not enforced per-feed in Monty
-        mode — it is set at the pool level via `request_timeout`.  The
-        parameter is accepted for API consistency with the container
-        backend but does not override the sandbox-level timeout.
+        Per-call `max_duration_sec` is enforced inside Monty via
+        `max_feed_duration_secs`. Changing it dumps and reloads the session
+        with the new limit, so globals and definitions persist.
 
         Args:
             code: Python source code to execute.
-            max_duration_sec: Ignored in Monty mode (pool-level timeout
-                applies). Kept for API consistency.
+            max_duration_sec: Override the per-call feed duration limit.
             max_memory_mb: Override per-call memory limit.
             env_vars: Environment variables to set in the sandbox.
             external_functions: Mapping of name to callable for injecting.
             type_check: Enable type checking.
             type_check_stubs: Type stub source for type checking.
-            dataclass_registry: Dataclass types for the type checker.
             **kwargs: Additional named inputs injected into the sandbox.
 
         Returns:
@@ -710,7 +764,6 @@ class MontySandbox:
             external_functions,
             type_check,
             type_check_stubs,
-            dataclass_registry,
             kwargs,
         )
         (
@@ -722,13 +775,27 @@ class MontySandbox:
             capture_print,
         ) = await self._prepare_execution_async(
             code,
+            max_duration_sec,
             max_memory_mb,
             env_vars,
             type_check,
             type_check_stubs,
-            dataclass_registry,
         )
-        mounts = self._setup_mounts()
+        mounts = self._get_mounts()
+
+        # `cwd` is set explicitly on the first feed of a session and then
+        # persists (including any `os.chdir()` in sandboxed code), matching
+        # REPL semantics and the container backend's `--workdir`. Monty's
+        # own default is the first mount's virtual path, or `/`.
+        cwd: str | None = None
+        if self._session_needs_cwd:
+            if mounts:
+                cwd = mounts[0].virtual_path
+            elif os_access.files:
+                cwd = "/sandbox"
+            else:
+                cwd = "/"
+            self._session_needs_cwd = False
 
         exec_error = None
         result = None
@@ -740,10 +807,20 @@ class MontySandbox:
                 external_lookup=external_functions,
                 print_callback=capture_print,
                 mount=mounts,
+                cwd=cwd,
                 os=os_access,
             )
         except (Exception, BaseException) as e:
             exec_error = self._wrap_exception(e)
+            # A time or memory limit stops the sandbox mid-operation and
+            # leaves no guarantees about its heap, and a crashed worker has
+            # no session to reuse. Discard the session so the next call
+            # checks out a fresh one instead of feeding a corrupt one.
+            if isinstance(
+                exec_error,
+                (SandboxTimeoutError, SandboxMemoryError),
+            ) or isinstance(e, MontyCrashedError):
+                await self._close_session_async()
 
         return self._build_result(
             start_time,
@@ -776,10 +853,12 @@ class MontySandbox:
     def _wrap_exception(self, exc: Exception | BaseException) -> SandboxError:
         """Wrap a raw exception from the Monty session into a typed `SandboxError`.
 
-        Converts `MontyRuntimeError`, `MontyCrashedError`, and
-        `MontyConversionError` instances into the appropriate
-        `SandboxError` subclass. Detects read-only violations and
-        wraps them as `SandboxPermissionError`.
+        Converts `MontySyntaxError`, `MontyTypingError`, `MontyRuntimeError`,
+        `MontyCrashedError`, and `MontyConversionError` instances into the
+        appropriate `SandboxError` subclass. Classification uses the typed
+        inner exception from `MontyError.exception()` rather than matching
+        error-message strings. Detects read-only violations and wraps them
+        as `SandboxPermissionError`.
 
         Args:
             exc: The exception raised by the Monty session.
@@ -788,15 +867,16 @@ class MontySandbox:
             A typed `SandboxError` subclass.
         """
         msg = str(exc)
-        traceback: str = ""
-        if hasattr(exc, "traceback"):
-            tb = getattr(exc, "traceback")
-            traceback = str(tb()) if callable(tb) else str(tb)
+        traceback = self._display_traceback(exc)
+        inner = self._inner_exception(exc)
 
-        if self._readonly and is_readonly_error(msg):
+        if self._readonly and (
+            isinstance(inner, PermissionError) or is_readonly_error(msg)
+        ):
             return SandboxPermissionError(
                 "Write access denied: sandbox is in read-only mode. "
-                "Call grant_write_access() to enable writes."
+                "Call grant_write_access() to enable writes.",
+                traceback=traceback,
             )
 
         if isinstance(exc, MontyCrashedError):
@@ -811,21 +891,29 @@ class MontySandbox:
             )
             return SandboxRuntimeError(msg, traceback=traceback)
 
-        if isinstance(exc, pydantic_monty.MontyRuntimeError):
-            if "TimeoutError" in msg:
-                return SandboxTimeoutError(msg, traceback=traceback)
-            if "MemoryError" in msg:
-                current_limit = self.config.max_memory_mb
-                msg = (
-                    f"Memory limit exceeded (current limit: {current_limit}MB). "
-                    + "Try increasing max_memory_mb.\n\n"
-                    + msg
-                )
-                return SandboxMemoryError(msg, traceback=traceback)
+        if isinstance(exc, MontySyntaxError):
+            return SandboxSyntaxError(msg, traceback=traceback)
+
+        if isinstance(exc, MontyTypingError):
+            return SandboxTypeCheckError(msg, traceback=traceback)
+
+        if isinstance(inner, TimeoutError):
+            return SandboxTimeoutError(msg, traceback=traceback)
+
+        if isinstance(inner, MemoryError):
+            current_limit = self.config.max_memory_mb
+            msg = (
+                f"Memory limit exceeded (current limit: {current_limit}MB). "
+                + "Try increasing max_memory_mb.\n\n"
+                + msg
+            )
+            return SandboxMemoryError(msg, traceback=traceback)
+
+        if isinstance(exc, MontyRuntimeError):
             return SandboxRuntimeError(msg, traceback=traceback)
 
         if isinstance(exc, MontyConversionError):
-            return SandboxRuntimeError(
+            return SandboxConversionError(
                 f"Value conversion error: {msg}", traceback=traceback
             )
 
@@ -834,27 +922,74 @@ class MontySandbox:
 
         return SandboxError(msg, traceback=traceback)
 
+    @staticmethod
+    def _inner_exception(exc: Exception | BaseException) -> BaseException | None:
+        """Return the typed exception Monty wrapped, or `None` when unavailable.
+
+        Args:
+            exc: The exception raised by the Monty session.
+
+        Returns:
+            The inner exception instance, or `None`.
+        """
+        if not isinstance(exc, pydantic_monty.MontyError):
+            return None
+        try:
+            return exc.exception()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _display_traceback(exc: Exception | BaseException) -> str:
+        """Render a Monty error's traceback, falling back to an empty string.
+
+        Args:
+            exc: The exception raised by the Monty session.
+
+        Returns:
+            The rendered traceback text, or an empty string.
+        """
+        display = getattr(exc, "display", None)
+        if callable(display):
+            try:
+                if isinstance(exc, MontyTypingError):
+                    return display()
+                return display("traceback")
+            except Exception:
+                pass
+        return ""
+
     def _get_monty_resource_limits(
         self,
+        max_duration_sec: float | None = None,
         max_memory_mb: int | None = None,
     ) -> pydantic_monty.ResourceLimits:
         """Build a `ResourceLimits` instance from config and optional overrides.
 
-        Time limits are NOT set here — they are enforced by the pool's
-        `request_timeout`. `max_duration_secs` is omitted from the limits
-        dict so cumulative time metering is disabled.
+        `max_feed_duration_secs` is enforced inside the sandbox, so exceeding
+        it raises `TimeoutError` in sandboxed code instead of killing the
+        worker process. It is a per-feed budget that restarts on every feed,
+        never a cumulative session budget, so replaying history cannot
+        starve later executions.
 
         Args:
+            max_duration_sec: Per-call override for the feed duration limit.
             max_memory_mb: Per-call override for memory limit.
 
         Returns:
             A `pydantic_monty.ResourceLimits` with only non-`None` values set.
         """
+        duration = (
+            max_duration_sec
+            if max_duration_sec is not None
+            else self.config.max_duration_sec
+        )
         memory = (
             max_memory_mb if max_memory_mb is not None else self.config.max_memory_mb
         )
 
         mapping = {
+            "max_feed_duration_secs": duration,
             "max_memory": int(memory * 1024 * 1024) if memory is not None else None,
             "max_recursion_depth": self.config.max_recursion_depth,
         }

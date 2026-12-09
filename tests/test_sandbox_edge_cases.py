@@ -176,12 +176,11 @@ class TestCanRunInMonty:
         finally:
             sb.close()
 
-    def test_class_inheritance_is_incompatible(self):
+    def test_class_inheritance_is_compatible(self):
         sb = Sandbox()
         try:
             result = sb._can_run_in_monty("class Foo(Bar): pass")
-            assert result.is_compatible is False
-            assert "Class inheritance" in result.reason
+            assert result.is_compatible is True
         finally:
             sb.close()
 
@@ -232,14 +231,13 @@ class TestCanRunInMonty:
         finally:
             sb.close()
 
-    def test_pattern_matching(self):
+    def test_pattern_matching_is_compatible(self):
         sb = Sandbox()
         try:
             result = sb._can_run_in_monty(
                 "match x:\n    case 1: pass\n    case _: pass"
             )
-            assert result.is_compatible is False
-            assert "Match" in result.reason
+            assert result.is_compatible is True
         finally:
             sb.close()
 
@@ -249,6 +247,21 @@ class TestCanRunInMonty:
             result = sb._can_run_in_monty("x = 1\ndel x")
             assert result.is_compatible is False
             assert "Delete" in result.reason
+        finally:
+            sb.close()
+
+    def test_unsupported_monty_syntax_routes_to_container(self):
+        sb = Sandbox()
+        try:
+            cases = [
+                "async def f():\n    async with x:\n        pass",
+                "def g():\n    yield 1",
+                "try:\n    pass\nexcept* ValueError:\n    pass",
+                "class M(type): pass\nclass F(metaclass=M): pass",
+            ]
+            for code in cases:
+                result = sb._can_run_in_monty(code)
+                assert result.is_compatible is False, code
         finally:
             sb.close()
 
@@ -282,9 +295,9 @@ class TestCanRunInMonty:
         """A single incompatible feature triggers incompatibility."""
         sb = Sandbox()
         try:
-            result = sb._can_run_in_monty("import json\nclass Foo(Bar): pass\n1 + 1")
+            result = sb._can_run_in_monty("import json\nunused = 1\ndel unused\n1 + 1")
             assert result.is_compatible is False
-            assert "Class inheritance" in result.reason
+            assert "Delete" in result.reason
         finally:
             sb.close()
 
@@ -823,9 +836,9 @@ class TestMontyCompatibilityAst:
     def test_reason_and_ast_tree_both_present_for_class_def(self):
         sb = Sandbox()
         try:
-            compat = sb._can_run_in_monty("class Foo(Bar): pass")
+            compat = sb._can_run_in_monty("unused = 1\ndel unused")
             assert compat.is_compatible is False
-            assert "Class inheritance" in (compat.reason or "")
+            assert "Delete" in (compat.reason or "")
             assert compat.ast_tree is not None
         finally:
             sb.close()
