@@ -87,18 +87,17 @@ tests/
 
 Code is incompatible with Monty if it uses:
 - Lines > 65,535 characters
-- Modules not in `MONTY_SUPPORTED_MODULES` (`asyncio`, `collections`, `dataclasses`, `datetime`, `itertools`, `json`, `math`, `os`, `pathlib`, `re`, `sys`, `typing`) — `collections`/`itertools` added in `v0.0.20`
-- Class inheritance/metaclasses or method decorators (`@classmethod`/`@staticmethod`/`@property`); simple class definitions, class/function decorators, and native `@dataclass` stay in Monty as of `v0.0.20` (previously `ast.ClassDef` was blanket-rejected)
-- Pattern matching (`ast.Match`)
-- Delete statements (`ast.Delete`)
+- Modules not in `MONTY_SUPPORTED_MODULES` (the `pydantic-monty` 1.7 module set — see `sandbox.py`)
+- Explicit metaclasses or method decorators (`@classmethod`/`@staticmethod`/`@property`); class definitions, inheritance from sandbox classes, pattern matching, class/function decorators, and native `@dataclass` stay in Monty
+- Delete statements (`ast.Delete`), `async with`/`async for`, `yield`, exception groups (`ast.TryStar`), or PEP 695 type aliases (`ast.TypeAlias`)
 
 ### Convert flow (`sandbox.py`)
 
-When an unsupported feature is detected in `AUTO` mode, the sandbox transparently converts to a `ContainerSandbox`. If file changes exist, conversion is blocked with a helpful error.
+When an unsupported feature is detected in `AUTO` mode, the sandbox transparently converts to a `ContainerSandbox`. If replay would be unsafe (file changes, prior `external_functions` use, or wrapped host-object inputs), conversion is blocked with a helpful error.
 
 1. Lazy-create `ContainerSandbox`
 2. Clear Monty REPL
-3. Replay all `self.history` entries on container via `_replay_history()`. Includes a callback for progress tracking and an estimation of time required for replay.
+3. Replay the internal replay log (`self._replay_log`: successful cells plus cells that raised after mutating state) on container via `_replay_history()`. Includes a callback for progress tracking and an estimation of time required for replay.
 4. Continue executing on container
 
 Use `sandbox.convert(SandboxType.CONTAINER)` or `sandbox.convert(SandboxType.MONTY, force=True)`
@@ -121,7 +120,7 @@ Runs as `docker exec -i <container> python3 /sandbox/relay.py`. Reads JSON from 
 
 ## Important Gotchas
 
-- **Monty session limits**: `ResourceLimits` are set at session checkout time and immutable per session. To change limits, the session is closed and a new one is checked out from the pool via `dump_session()`/`load_session()`.
+- **Monty session limits**: `ResourceLimits` are set at session checkout time and immutable per session. To change limits in `MontySandbox`, the session is dumped and restored into a new checkout via `dump()`/`load_session()`; the unified `Sandbox` instead clears and replays its replay log. After a time/memory limit the session is discarded (heap guarantees lost).
 - **Container restarts**: Toggling read-only mode restarts the container with different mount flags, then replays history.
 - **OOM detection**: Uses `podman inspect --format '{{.State.OOMKilled}}'` (or docker equivalent).
 - **`--userns=keep-id`**: Applied only for podman, not Docker (fixes volume write permissions with rootless podman).

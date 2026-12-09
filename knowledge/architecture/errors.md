@@ -18,6 +18,8 @@ SandboxError (base; message + optional traceback)
 ├── SandboxTimeoutError       # execution exceeded the time limit (exit code 124)
 ├── SandboxMemoryError        # execution exceeded the memory limit (exit code 137)
 ├── SandboxSyntaxError        # code has syntax errors
+├── SandboxTypeCheckError     # Monty type checking rejected the code
+├── SandboxConversionError    # a host value could not cross the Monty boundary
 ├── SandboxRuntimeError       # runtime errors during execution
 ├── SandboxNotSupportedError  # code incompatible with Monty and conversion unavailable
 └── SandboxPermissionError    # write denied in read-only mode
@@ -33,18 +35,22 @@ the backends, invalid Python is generally reported as a failed `SandboxExecution
 
 | Upstream exception | Backyard error |
 |---|---|
-| `MontyCrashedError(timed_out=True)` — per-feed pool timeout | `SandboxTimeoutError` |
-| `MontyRuntimeError` containing `"TimeoutError"` (in-sandbox, only if a cumulative limit were set) | `SandboxTimeoutError` |
-| `MontyRuntimeError` containing `"MemoryError"` | `SandboxMemoryError` |
+| `MontyRuntimeError` wrapping `TimeoutError` (feed limit) | `SandboxTimeoutError` |
+| `MontyRuntimeError` wrapping `MemoryError` (heap limit) | `SandboxMemoryError` |
+| `MontySyntaxError` | `SandboxSyntaxError` |
+| `MontyTypingError` | `SandboxTypeCheckError` |
+| `MontyConversionError` — value conversion failure | `SandboxConversionError` |
+| `MontyCrashedError(timed_out=True)` — worker killed | `SandboxTimeoutError` |
 | `MontyCrashedError(timed_out=False)` — worker crash | `SandboxRuntimeError` |
-| `MontyConversionError` — value conversion failure | `SandboxRuntimeError` |
 | `NotImplementedError` | `SandboxNotSupportedError` |
-| any error while `readonly` is active and the message matches read-only indicators | `SandboxPermissionError` |
+| any error while `readonly` is active and the inner exception is `PermissionError` (or the message matches read-only indicators) | `SandboxPermissionError` |
 | anything else | `SandboxError` |
 
-Message-based detection (`"TimeoutError"`/`"MemoryError"` in `str(err)`) is retained for
-in-sandbox errors; the newer pool-level timeout arrives as `MontyCrashedError` with a
-`.timed_out` property. See [MontySandbox](../execution/monty-sandbox.md).
+Classification uses the typed inner exception from `MontyError.exception()` and
+`isinstance` checks, not message substrings, so upstream message changes cannot
+misclassify errors. After a time/memory limit or a worker crash the session is
+discarded: Monty's heap guarantees do not survive a limit hit. See
+[MontySandbox](../execution/monty-sandbox.md).
 
 ## Container mapping
 

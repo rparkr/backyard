@@ -15,7 +15,7 @@ Backyard provides secure, stateful Python code execution via two backends:
 - **MontySandbox** — High-performance sandbox using [`pydantic-monty`](https://github.com/pydantic/monty), a minimalistic Python interpreter written in Rust.
 - **ContainerSandbox** — Full-featured container-based sandbox using [Podman](https://podman.io/) or Docker, supporting all Python features including third-party package installation via `uv`.
 
-The unified `Sandbox` entrypoint auto-routes code to Monty for compatible code and transparently converts to a container when unsupported features are detected (e.g., third-party imports, class definitions, and many standard library modules).
+The unified `Sandbox` entrypoint auto-routes code to Monty for compatible code and transparently converts to a container when unsupported features are detected (e.g., third-party imports, `del` statements, and unsupported standard library modules).
 
 ## Features
 

@@ -21,7 +21,7 @@ defense-in-depth — several independent layers per backend.
 | Network isolation | Not applicable (no network support) | `--network none` by default |
 | Memory limit | Session `ResourceLimits.max_memory` | `--memory` cgroup |
 | CPU limit | Not supported | `--cpus` cgroup |
-| Time limit | Pool `request_timeout` (per-feed) | host-side read timeout on the relay |
+| Time limit | In-sandbox `max_feed_duration_secs` (per feed) | host-side read timeout on the relay |
 | Filesystem isolation | `RestrictedOSAccess` (virtual tree, ignore patterns) | bind mounts expose only the workspace; host isolated by the container boundary |
 | Read-only mode | `RestrictedOSAccess` blocks write ops | `ro,z` bind mounts + container restart |
 | Process isolation | Separate Rust subprocess worker | Separate container running as a non-root user |
