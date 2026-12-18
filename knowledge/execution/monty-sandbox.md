@@ -1,7 +1,7 @@
 ---
 type: Subsystem Design
 title: MontySandbox
-description: The lightweight Rust-interpreter backend: subprocess pool, session lifecycle, and per-execution timeouts.
+description: The lightweight Rust-interpreter backend: subprocess pool, session lifecycle, mounts, working directory, and per-feed timeouts.
 tags:
   - backyard
   - monty
@@ -16,83 +16,104 @@ is near-instant (cold start ~10 ms) and needs no container runtime.
 
 ## Architecture: pool and sessions
 
-`pydantic-monty` v0.0.19+ replaced the in-process `MontyRepl` with a **subprocess worker
-pool** and session-based API. As of `v0.0.20`, the pool is async end-to-end on
-`tokio` (`PR #639`) and the session dump format was unified into a single
-`Dump` type (`PR #692`); `v0.0.21` split the PyPI distribution into
-`pydantic-monty` (metapackage) + `pydantic-monty-client`/`runtime` (`PR #678`)
-and versions the wire protocol independently (`PR #693`). The `backyard` code
-still uses the `AsyncMonty`/`AsyncMontySession` `feed_run` path, which remains
-compatible (`checkout` gains optional `type_check_format`/`type_check_color`
-but defaults keep the old call shape).
+`pydantic-monty` 1.7.0 provides a **subprocess worker pool** and session-based API.
+The PyPI distribution is split into `pydantic-monty` (metapackage) plus
+`pydantic-monty-client`/`pydantic-monty-runtime`, with a versioned wire protocol.
+Backyard uses the async `AsyncMonty`/`AsyncMontySession` `feed_run` path.
 
 - **`AsyncMonty` pool** — spawns Rust subprocess workers; created once per
-  `MontySandbox` instance. `request_timeout` is set at construction and immutable.
-- **`MontySession` / `AsyncMontySession`** — checked out of the pool on first execution
-  and reused across calls. Preserves state (variables, imports) across `feed_run()` calls.
+  `MontySandbox` instance. No pool-level `request_timeout` is set: feed-level
+  limits are enforced inside the sandbox (see Timeouts).
+- **`AsyncMontySession`** — checked out of the pool on first execution and reused
+  across calls. The session is the unit of state, limits, mounts, working
+  directory, and host-object identity; a `run()` is one feed inside it.
+- **`MountDir`** — opens a host directory at construction and holds its handle
+  until `close()`. Backyard builds one set of mounts, reuses it across feeds,
+  and rebuilds it only when the read-only mode changes (`mode` is fixed at
+  construction).
 
 ```python
-self._pool = AsyncMonty(request_timeout=..., min_processes=1)
+self._pool = AsyncMonty(min_processes=1)
 # lazy: pool.__aenter__() on first use; session = pool.checkout(limits=...).__aenter__()
+# mounts = [MountDir(host_path=..., virtual_path='/sandbox/<name>', mode=...)]
 ```
 
 The pool stays alive across `clear()` (which only closes the session); `close()`
-shuts both down. Workers are cheap (~10 ms cold start) so a dedicated pool per sandbox
-instance beats any global sharing scheme.
+shuts both down and releases mounts. Workers are cheap (~10 ms cold start) so a
+dedicated pool per sandbox instance beats any global sharing scheme: each
+sandbox's lifecycle (sync/async, event loop, close) stays self-contained.
 
 ## Session lifecycle and resource limits
 
-Resource limits are set at **checkout time** and immutable for the session's lifetime.
-When `max_memory_mb` or `max_recursion_depth` changes, `MontySandbox`:
+Resource limits are set at **checkout time** and fixed for that session. When
+`max_duration_sec`, `max_memory_mb`, or `max_recursion_depth` changes,
+`MontySandbox`:
 
-1. Dumps/closes the current session.
-2. Checks out a new session from the pool with the new limits.
-3. The unified `Sandbox` replays history on the fresh session (see
-   [History Replay](../architecture/history-replay.md)).
+1. Dumps the current session to opaque bytes.
+2. Closes it and checks out a new session with the new limits.
+3. Restores the dump with `load_session()`, so globals and definitions survive
+   without re-executing code or repeating host side effects.
 
-`load_session()` is *not* used for limit changes — it restores the dump's original
-limits. `type_check` / `type_check_stubs` / `dataclass_registry` changes also recreate
-the session.
+The unified `Sandbox` additionally clears and replays its replay log on its own
+limit setters (preserving the `progress_callback` contract); both paths end in
+a session with the new limits and the old state. `type_check` /
+`type_check_stubs` changes start a fresh session in `MontySandbox`, because the
+type checker's accumulated context is not part of the dump.
 
-## Timeouts: per-execution via `request_timeout`
+After a feed hits a time or memory limit, the session is closed rather than
+reused: a limit stops execution mid-operation and leaves no guarantees about
+the sandbox heap. A worker crash (`MontyCrashedError`) likewise discards it.
 
-v0.0.19 exposes two independent timeout mechanisms:
+## Working directory and mounts
+
+The first feed of a session passes an explicit `cwd=` to `feed_run`: the first
+workspace mount's virtual path (`/sandbox/<name>`), matching the container
+backend's `--workdir`; `"/sandbox"` when only in-memory input files exist; or
+`"/"` otherwise. The working directory then persists across feeds, including
+any `os.chdir()` in sandboxed code, as REPL semantics require.
+
+Workspace directories are `MountDir`s at `/sandbox/<dir_name>`. In-memory input
+files are `MemoryFile`s under `/sandbox/` via `RestrictedOSAccess` with
+`root_dir="/sandbox"` — the same layout the container uses. `root_dir` only
+normalizes relative memory-file paths at construction; it is not the working
+directory, and it must never point inside a mount (which shadows input files).
+With a workspace mounted, relative paths resolve inside it and input files are
+addressed absolutely (`/sandbox/<file>`), exactly as in the container.
+
+## Timeouts: per-feed via `max_feed_duration_secs`
+
+Monty enforces execution time inside the sandbox through `ResourceLimits`, not
+by killing the worker:
 
 | Mechanism | Scope | Set where | Error type |
 |---|---|---|---|
-| `request_timeout` | Per protocol turn (effectively per feed) | pool construction | `MontyCrashedError(timed_out=True)` |
-| `max_duration_secs` (limits) | Cumulative across all feeds in the session | `pool.checkout(limits=...)` | `MontyRuntimeError("TimeoutError...")` |
+| `max_feed_duration_secs` | One `feed_run` | `pool.checkout(limits=...)` | `MontyRuntimeError` wrapping `TimeoutError` |
+| `max_turn_duration_secs` | Time between host round trips | `pool.checkout(limits=...)` | `MontyRuntimeError` wrapping `TimeoutError` |
+| `request_timeout` | Client-side protocol turn; kills the worker | pool construction | `MontyCrashedError(timed_out=True)` |
 
-**Decision: rely solely on `request_timeout`; never set `max_duration_secs` in the
-limits dict.** Rationale:
-
-1. Backyard needs per-execution timeouts to match the container backend
-   (`asyncio.wait_for` on the relay read).
-2. Cumulative budgets are a footgun with replay: replaying past blocks against a fresh
-   session would consume the budget, starving the next block (a 10 s budget with 9 s of
-   history leaves 1 s for the next call).
-3. Omitting `max_duration_secs` means no cumulative metering at all — confirmed safe in
-   upstream source (`duration_budget` becomes `None`, in-sandbox time checks no-op).
-4. `request_timeout` is effectively per-feed: a feed is one protocol turn for typical
-   code; OS-heavy code segments into multiple turns, each bounded.
-
-Consequently, `MontySandbox.run(max_duration_sec=...)` accepts the parameter for API
-consistency but does not override the pool-level timeout. Changing
-`Sandbox.max_duration_sec` recreates the pool with the new `request_timeout` and replays
-history.
+**Decision: rely on `max_feed_duration_secs`; do not set `request_timeout`.**
+The sandbox raises a catchable `TimeoutError`, mapped to `SandboxTimeoutError`
+with a rendered traceback, and the worker survives. The budget restarts on
+every feed — it is not cumulative — so replaying history cannot starve later
+calls. Per-call `max_duration_sec` overrides apply through the dump/checkout/
+load cycle described above. Because a timeout can leave the sandbox heap in an
+unspecified state, the session is discarded after a timeout.
 
 ## Execution features
 
 - **`feed_run(code, inputs=..., external_lookup=..., print_callback=..., mount=...,
-  os=...)`** — the single execution path for both sync and async callers (async version
-  is `await session.feed_run(...)`, which correctly supports mounts).
+  cwd=..., os=...)`** — the single execution path for both sync and async callers.
 - **External functions** — host-side callables injected via `external_lookup`; they run
   outside the sandbox. Coroutine functions or async syntax in the code trigger async
   mode (`_requires_async`).
 - **Inputs** — named kwargs (`sb.run("x * 2", x=21)`) are injected into the session
-  namespace as `inputs`.
-- **Type checking** — optional `type_check` with `type_check_stubs` and a
-  `dataclass_registry` for the Monty type checker.
+  namespace as `inputs`. Host objects (dataclasses, models) cross only when
+  wrapped explicitly in `ClassInstance`/`ClassType` (re-exported by `backyard`);
+  plain instances raise `SandboxConversionError`. See the data-contract section
+  in the usage guide for the alternatives (explicit wrappers, recursive
+  `convert_value` wrappers for nesting, or deliberate dict coercion).
+- **Type checking** — optional `type_check` with `type_check_stubs` for the
+  Monty type checker; failures map to `SandboxTypeCheckError`.
 - **Print capture** — `print_callback` accumulates stdout lines into the
   `SandboxExecution` instead of relying on process pipes.
 - **Memory files** — input files are read into `MemoryFile`s; created/modified
@@ -101,32 +122,29 @@ history.
 ## Supported Python subset
 
 See [Monty Routing](../architecture/routing.md) for the compatibility rules. As of
-`pydantic-monty` `v0.0.21`, Monty supports stdlib `asyncio`, `collections`
-(`deque`, `Counter`, `defaultdict`, `namedtuple`), `dataclasses` (including
-native `@dataclass` defined inside the sandbox), `datetime`, `itertools`
-(`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`, `cycle`),
-`json`, `math`, `os` (`listdir`, `stat`, `mkdir`, etc. + POSIX constants),
-`pathlib`, `re`, `sys`, `typing`; plus classes, class/function decorators
-(but not class inheritance/metaclasses or method decorators), `match` and
-`del` remain unsupported. No third-party package installation.
+`pydantic-monty` `1.7.0`, Monty supports the module set listed there plus classes,
+class inheritance from sandbox classes, pattern matching, class/function
+decorators, and native `@dataclass`. Explicit metaclasses, method decorators,
+`del`, `async with`/`async for`, `yield`, exception groups, and PEP 695 type
+aliases remain unsupported and route to the container. No third-party package
+installation.
 
-## Python 3.13 monkey-patch
+## Empty-path handling on Python 3.13
 
-`pydantic-monty`'s `OSAccess._get_entry` crashes on empty path parts under Python 3.13
-(`*dir_parts, name = PurePosixPath(path).parts`). `monty_sandbox.py` applies a
-monkey-patch returning the tree root when `parts` is empty. Verified still needed
-on `v0.0.21`; mount confinement in `v0.0.20` now uses `cap-std` descriptors
-(`PR #669`) but did not fix this edge case. A TODO marks it for removal once
-upstream fixes the issue.
+Upstream `OSAccess._get_entry` unpacks `PurePosixPath(path).parts`, which is
+empty for `''` and `'.'`, raising `ValueError`. `RestrictedOSAccess` overrides
+`_get_entry` (with the 1.7 `strict` keyword) to return the root directory for
+empty paths instead of patching upstream globally.
 
 ## Error mapping
 
 Upstream exceptions are wrapped into the `SandboxError` hierarchy by
 `_wrap_exception()` — see [Error Hierarchy](../architecture/errors.md) for the full
-table. Key points: worker timeouts arrive as `MontyCrashedError(timed_out=True)`,
-worker crashes as `MontyCrashedError(timed_out=False)`, and `MontyConversionError` maps
-to `SandboxRuntimeError`. The session is lost when a worker crashes or times out; the
-next `run()` checks out a fresh session automatically.
+table. Classification uses `MontyError.exception()` typed inner exceptions.
+`MontySyntaxError` maps to `SandboxSyntaxError`, `MontyTypingError` to
+`SandboxTypeCheckError`, and `MontyConversionError` to
+`SandboxConversionError`. The session is discarded after a time/memory limit
+or a worker crash; the next `run()` checks out a fresh session automatically.
 
 ## See also
 

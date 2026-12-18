@@ -44,8 +44,8 @@ class TestMontySandboxReadonly:
 
         code = (
             "from pathlib import Path\n"
-            "Path('scratch.txt').write_text('in-memory ok')\n"
-            "print(Path('scratch.txt').read_text())"
+            "Path('/scratch.txt').write_text('in-memory ok')\n"
+            "print(Path('/scratch.txt').read_text())"
         )
         result = sandbox.run(code)
 
@@ -177,7 +177,7 @@ class TestUnifiedSandboxReadonly:
         """When upgrading to a container-backed sandbox, the readonly flag is preserved on the container backend."""
         sandbox = Sandbox(readonly=True)
         try:
-            code = "class Foo: pass\nprint('container ok')"
+            code = "unused = 1\ndel unused\nprint('container ok')"
             sandbox.run(code)
             assert sandbox.active_sandbox_type == SandboxType.CONTAINER
             assert sandbox.container is not None

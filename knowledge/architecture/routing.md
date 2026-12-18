@@ -34,17 +34,26 @@ detection, async-mode checks) to avoid re-parsing.
 2. **Syntax parse** — if `ast.parse()` raises `SyntaxError`, the code is treated as
    Monty-compatible so the error is reported naturally at execution time.
 3. **Imports** — any top-level import not in `MONTY_SUPPORTED_MODULES` → container.
-   As of `pydantic-monty` `v0.0.21`, `collections` and `itertools` are supported.
-4. **Features** — `ast.Match` (pattern matching) and `ast.Delete` (`del`
-   statements) → container. Class definitions are now supported in Monty
-   (`v0.0.19`+ user-defined classes, `v0.0.20` native `@dataclass` and
-   decorators); only class inheritance/metaclasses and method decorators
+   As of `pydantic-monty` `1.7.0`, the supported set includes `annotationlib`,
+   `asyncio`, `base64`, `binascii`, `bisect`, `collections`, `colorsys`, `copy`,
+   `csv`, `dataclasses`, `datetime`, `decimal`, `fnmatch`, `functools`, `hashlib`,
+   `itertools`, `json`, `keyword`, `math`, `os`, `pathlib`, `posixpath`, `random`,
+   `re`, `stat`, `statistics`, `sys`, `time`, `tomllib`, `typing`, and `unicodedata`.
+4. **Features** — `ast.Delete` (`del` statements), `ast.AsyncWith`/`ast.AsyncFor`,
+   `ast.Yield`/`ast.YieldFrom`, `ast.TryStar` (exception groups), and
+   `ast.TypeAlias` (PEP 695) → container. Pattern matching (`ast.Match`), class
+   definitions, class inheritance from sandbox classes, class/function
+   decorators, and native `@dataclass` are supported by Monty 1.7 and stay in
+   Monty; explicit metaclasses (`class C(metaclass=M)`) and method decorators
    (`@classmethod`/`@staticmethod`/`@property`) still route to the container.
 
 ```python
 MONTY_SUPPORTED_MODULES = {
-    "asyncio", "collections", "dataclasses", "datetime", "itertools",
-    "json", "math", "os", "pathlib", "re", "sys", "typing",
+    "annotationlib", "asyncio", "base64", "binascii", "bisect", "collections",
+    "colorsys", "copy", "csv", "dataclasses", "datetime", "decimal", "fnmatch",
+    "functools", "hashlib", "itertools", "json", "keyword", "math", "os",
+    "pathlib", "posixpath", "random", "re", "stat", "statistics", "sys", "time",
+    "tomllib", "typing", "unicodedata",
 }
 ```
 
@@ -54,20 +63,23 @@ Only the root module name is considered (`import numpy.linalg` checks `numpy`).
 
 When `sandbox_type="auto"` and the code is Monty-incompatible:
 
-1. If the session already has file changes, conversion is **blocked** with
-   `SandboxNotSupportedError` — replaying history would duplicate file side effects.
-   The caller must start fresh (`sandbox.clear()`) or use `Sandbox(sandbox_type="container")`.
+1. If replaying the session would be unsafe — it has file changes, prior code
+   used `external_functions`, or prior code received wrapped host objects —
+   conversion is **blocked** with `SandboxNotSupportedError`. Replaying would
+   duplicate file side effects, re-invoke host functions, or lose host-object
+   identity. The caller must start fresh (`sandbox.clear()`) or use
+   `Sandbox(sandbox_type="container")`.
 2. Lazy-create the `ContainerSandbox` (if not already created).
 3. Set the active type to `CONTAINER` and clear the Monty REPL.
-4. Replay all successful history entries on the container. See
-   [History Replay](history-replay.md).
+4. Replay the internal replay log on the container (see
+   [History Replay](history-replay.md)).
 5. Execute the current code on the container.
 
 ```mermaid
 flowchart TD
     A["run(code)"] --> B{"monty-compatible?"}
     B -->|yes| C["MontySandbox"]
-    B -->|no| D{"file changes in session?"}
+    B -->|no| D{"replay unsafe? (file changes, host calls, wrapped objects)"}
     D -->|yes| E["SandboxNotSupportedError"]
     D -->|no| F["create container + replay history"]
     F --> G["ContainerSandbox"]
@@ -87,8 +99,10 @@ flowchart TD
 
 - Incompatibility is detected at the AST level, not at runtime, so the upgrade happens
   *before* any partial execution corrupts state.
-- The `Sandbox.history` of successful executions makes the upgrade lossless; entries
-  retain their full `SandboxInput` for replay.
+- The internal replay log records every cell that began executing, including
+  cells that raised an ordinary Python error after mutating state, so the
+  upgrade reproduces REPL state faithfully. The public `Sandbox.history`
+  remains successful-only; entries retain their full `SandboxInput` for replay.
 - The container is created lazily so `Sandbox()` construction never spawns an eager
   runtime-detection subprocess.
 

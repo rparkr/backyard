@@ -10,7 +10,7 @@ Backyard provides two backends that both maintain persistent state across code e
 
 | Backend | Execution | Isolation | Speed | Supports |
 |---------|-----------|-----------|-------|----------|
-| Monty | Rust-based Python interpreter | Resource limits (memory, timeout, recursion), opt-in filesystem mounting | ~5ms per call | stdlib modules `asyncio`, `collections` (`deque`, `Counter`, `defaultdict`, `namedtuple`), `dataclasses` (incl. native `@dataclass`), `datetime`, `itertools` (`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`, `cycle`), `json`, `math`, `os` (`listdir`, `stat`, etc.), `pathlib`, `re`, `sys`, `typing`; classes, function/class decorators, any arbitrary Python function via `external_functions` |
+| Monty | Rust-based Python interpreter | Resource limits (per-feed timeout, memory, recursion, enforced in-sandbox), opt-in filesystem mounting | ~5ms per call | a broad stdlib subset (`asyncio`, `collections`, `dataclasses`, `datetime`, `itertools`, `json`, `math`, `os`, `pathlib`, `re`, `typing`, and more); classes with inheritance, pattern matching, class/function decorators, host functions via `external_functions` |
 | Container | Out-of-process (Docker/Podman) | Resource limits (CPU, memory, timeout), opt-in filesystem mounting | ~500ms per call | Any Python package, any feature |
 
 The `Sandbox` class starts with Monty by default and transparently converts to a container when the code requires features Monty cannot provide, automatically restoring state by replaying code-execution history.
@@ -111,6 +111,39 @@ with Sandbox() as sb:
     result = sb.run("sum(x)", x=[1, 2, 3, 4, 5])
     print(result.result)  # 15
 ```
+
+### Passing host objects to Monty (data contract)
+
+Monty converts plain data (numbers, strings, lists, dicts, sets, tuples)
+directly, but arbitrary host objects do **not** cross implicitly. These cases
+fail with `SandboxConversionError`:
+
+- A dataclass or model instance passed as an input (`sb.run("p.x", p=point)`),
+  including one nested inside a list, dict, or another dataclass's field.
+- A non-callable value in `external_functions` (looked up lazily; the failure
+  surfaces when sandboxed code reads the name).
+- A plain instance returned from an external function.
+
+Cyclic input graphs are rejected as well. You have four options:
+
+1. **Wrap explicitly (recommended).** `ClassInstance(obj, eager_attrs=...,
+   lazy_attrs=..., allowed_methods=...)` exposes only the attributes and
+   methods you name; sandbox attribute writes stay on its copy, and returning
+   the instance hands back your original object. Use `ClassType(cls, init=True)`
+   to expose a class for construction. Prefer explicit name sets over `"all"`,
+   which still exposes public methods such as `delete` or `save`.
+2. **Wrap recursively.** Subclass `ClassInstance`, override `convert_value` to
+   wrap nested instances (including method results, which are not auto-wrapped),
+   and guard with an identity-seen set — naive recursion loops forever on
+   cyclic graphs.
+3. **Coerce to plain data deliberately.** Pass `dataclasses.asdict(obj)` or
+   `model.model_dump()` when sandboxed code only needs values. This is lossy:
+   methods and identity are gone, and the sandbox sees dicts.
+4. **Keep objects host-side.** Pass primitives in and expose behavior through
+   external functions that return primitives.
+
+Backyard deliberately does not auto-wrap inputs: doing so would expose every
+public method of arbitrary host objects to untrusted code.
 
 ## Setting up as an MCP server
 
@@ -263,7 +296,7 @@ if sandbox.ping():
 
 ## Converting between backends
 
-The automatic conversion from Monty to Container replays all previous successful code executions to restore state:
+The automatic conversion from Monty to Container replays the session's replay log — successful cells plus cells that raised after mutating state — to restore state:
 
 ```python
 sandbox.run("x = 42")
@@ -285,7 +318,7 @@ sandbox.convert(SandboxType.CONTAINER)
 sandbox.convert(SandboxType.MONTY, force=True)  # Clears incompatible history
 ```
 
-**Note**: When `sandbox_type="auto"`, the sandbox converts to a container if it encounters unsupported code, but only if no file changes have been made. If file changes exist, it raises a `SandboxNotSupportedError` suggesting a fresh session.
+**Note**: When `sandbox_type="auto"`, the sandbox converts to a container if it encounters unsupported code, but only when replaying the session is safe. If the session has file changes, prior code used `external_functions`, or prior code received wrapped host objects, it raises a `SandboxNotSupportedError` suggesting a fresh session.
 
 ### Tracking conversion progress
 

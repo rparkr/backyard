@@ -19,8 +19,11 @@ Usage:
     hello world
 """
 
+from pydantic_monty import ClassInstance, ClassType
+
 from backyard.container_sandbox import ContainerSandbox
 from backyard.errors import (
+    SandboxConversionError,
     SandboxError,
     SandboxMemoryError,
     SandboxNotSupportedError,
@@ -28,6 +31,7 @@ from backyard.errors import (
     SandboxRuntimeError,
     SandboxSyntaxError,
     SandboxTimeoutError,
+    SandboxTypeCheckError,
 )
 from backyard.monty_sandbox import MontySandbox
 from backyard.sandbox import Sandbox
@@ -42,6 +46,8 @@ from backyard.types import (
 )
 
 __all__ = [
+    "ClassInstance",
+    "ClassType",
     "ContainerSandbox",
     "FileChange",
     "FileChanges",
@@ -49,6 +55,7 @@ __all__ = [
     "MontySandbox",
     "Sandbox",
     "SandboxConfig",
+    "SandboxConversionError",
     "SandboxError",
     "SandboxExecution",
     "SandboxInput",
@@ -59,4 +66,5 @@ __all__ = [
     "SandboxSyntaxError",
     "SandboxTimeoutError",
     "SandboxType",
+    "SandboxTypeCheckError",
 ]

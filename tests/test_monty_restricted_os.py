@@ -97,6 +97,18 @@ class TestRestrictedOSAccess:
             osa.dispatch("read", (PurePosixPath("/sandbox/src/module.py"),))
             mock_super.assert_called()
 
+    def test_empty_path_returns_root(self):
+        """`''`/`'.'` have no path parts; the override returns the FS root."""
+        import pydantic_monty
+
+        osa = RestrictedOSAccess(
+            files=[pydantic_monty.MemoryFile("a.txt", "hi")], root_dir="/sandbox"
+        )
+        assert osa._get_entry(PurePosixPath("")) is not None
+        assert osa._get_entry(PurePosixPath(".")) is not None
+        assert osa._get_entry(PurePosixPath("/sandbox/a.txt")) is not None
+        assert osa._get_entry(PurePosixPath("/missing")) is None
+
     def test_anchored_pattern_only_matches_root(self):
         ignore = frozenset({GitIgnorePattern(pattern="build", anchored=True)})
         osa = RestrictedOSAccess(readonly=False, ignore_patterns=ignore)

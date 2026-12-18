@@ -63,8 +63,8 @@ with Sandbox() as sb:
 | `external_functions` | injected callables (host-side execution) | serialized source executed in the daemon |
 | `inputs` (named kwargs like `x=1`) | injected into the session namespace | sent as `inputs` to the daemon |
 | `dependencies` | ignored | PyPI packages to install |
-| `type_check`, `type_check_stubs`, `dataclass_registry` | supported | silently ignored |
-| `max_duration_sec` / `max_memory_mb` | per-call overrides (memory only; duration is pool-level, see [MontySandbox](../execution/monty-sandbox.md)) | duration overrides; memory ignored with a warning |
+| `type_check`, `type_check_stubs` | supported | silently ignored |
+| `max_duration_sec` / `max_memory_mb` | per-call overrides (duration via `max_feed_duration_secs`, see [MontySandbox](../execution/monty-sandbox.md)) | duration overrides; memory ignored with a warning |
 
 ## Backend selection and conversion
 
@@ -120,7 +120,7 @@ appended to `Sandbox.history` (see [History Replay](history-replay.md)).
 
 Captures everything needed to re-run a block: `code`, `env_vars`, `input_files`,
 `dependencies`, `external_functions`, `inputs`, `type_check`, `type_check_stubs`,
-`dataclass_registry`, plus per-call `max_duration_sec` / `max_memory_mb` overrides.
+plus per-call `max_duration_sec` / `max_memory_mb` overrides.
 History entries preserve their `SandboxInput` so replay can rebuild the exact call.
 
 ### Other types

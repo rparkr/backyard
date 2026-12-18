@@ -13,20 +13,29 @@ Honest boundaries of the sandbox, so users and agents can plan around them.
 
 ## Monty backend
 
-- Supports stdlib: `asyncio`, `collections` (`deque`, `Counter`, `defaultdict`,
-  `namedtuple`), `dataclasses` (incl. native `@dataclass`), `datetime`,
-  `itertools` (`count`, `repeat`, `chain`, `islice`, `pairwise`, `compress`,
-  `cycle`), `json`, `math`, `os` (`listdir`, `stat`, `mkdir`, `makedirs`,
-  `remove`/`unlink`, `rmdir`, `rename`/`replace`, `fspath` + POSIX constants),
-  `pathlib`, `re`, `sys`, `typing`. Anything else routes to the container.
-- Rejects `match` statements, `del` statements, lines longer than 65,535
-  characters, and (as of `v0.0.21`) class inheritance/metaclasses and method
-  decorators (`@classmethod`/`@staticmethod`/`@property`). Simple class
-  definitions, class/function decorators, and native `@dataclass` now stay in
-  Monty (`v0.0.20`).
+- Supports stdlib: `annotationlib`, `asyncio`, `base64`, `binascii`, `bisect`,
+  `collections` (`deque`, `Counter`, `defaultdict`, `namedtuple`), `colorsys`,
+  `copy`, `csv`, `dataclasses` (incl. native `@dataclass`), `datetime`,
+  `decimal`, `fnmatch`, `functools`, `hashlib`, `itertools` (`count`, `repeat`,
+  `chain`, `islice`, `pairwise`, `compress`, `cycle`), `json`, `keyword`,
+  `math`, `os` (`listdir`, `stat`, `mkdir`, `makedirs`, `remove`/`unlink`,
+  `rmdir`, `rename`/`replace`, `fspath` + POSIX constants), `pathlib`,
+  `posixpath`, `random`, `re`, `stat`, `statistics`, `sys`, `time`, `tomllib`,
+  `typing`, `unicodedata`. Anything else routes to the container.
+- Rejects `del` statements, `async with`/`async for`, `yield`, exception
+  groups, PEP 695 type aliases, lines longer than 65,535 characters, explicit
+  metaclasses, and method decorators (`@classmethod`/`@staticmethod`/`@property`).
+  Pattern matching, class definitions and inheritance from sandbox classes,
+  class/function decorators, and native `@dataclass` stay in Monty.
+- Host dataclass/model instances do not cross implicitly: pass them as
+  `ClassInstance`/`ClassType` wrappers (see below), or conversion fails with
+  `SandboxConversionError`.
 - Cannot write files or touch the real filesystem — `os`/`pathlib` calls are mediated
   by `RestrictedOSAccess` (see [RestrictedOSAccess](../execution/restricted-os-access.md)).
 - No third-party packages, no network, no subprocesses.
+- The feed-duration clock pauses while suspended on host calls, so a hanging
+  external function is not bounded by `max_duration_sec`; bound host functions
+  yourself. Captured stdout is capped at 10 MiB per execution.
 - Results must be JSON-serializable; arbitrary objects are rejected.
 
 ## Container backend
@@ -46,11 +55,13 @@ Honest boundaries of the sandbox, so users and agents can plan around them.
 
 ## Routing
 
-- Automatic Monty→Container conversion is blocked while the session has file changes,
-  because history replay could not reproduce them (see
+- Automatic Monty→Container conversion is blocked while replay would be unsafe:
+  the session has file changes, prior code used `external_functions`, or prior
+  code received wrapped host objects (see
   [History Replay](../architecture/history-replay.md)).
-- Monty state is replayed on conversion; only code, not external functions or
-  packages, survives the switch.
+- Monty state is replayed on explicit conversion; host-object wrappers and
+  host-function side effects do not survive an auto-conversion that is blocked
+  for safety.
 
 ## Platform notes
 

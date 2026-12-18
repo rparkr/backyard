@@ -3,7 +3,7 @@
 `Sandbox` is the primary entrypoint for the backyard library. It delegates
 to `MontySandbox` for fast execution and converts to `ContainerSandbox`
 when the code requires features Monty does not support (third-party imports,
-class inheritance / method decorators, `match` / `del` statements, etc.).
+method decorators, `del` statements, etc.).
 
 The `sandbox_type` parameter controls the routing behavior:
 
@@ -35,7 +35,14 @@ from backyard.utils import get_logger, run_sync
 from backyard.utils.config import env_bool, env_float, env_int
 from backyard.container_sandbox import ContainerSandbox
 from backyard.monty_sandbox import MontySandbox
-from backyard.errors import SandboxNotSupportedError
+from backyard.errors import (
+    SandboxConversionError,
+    SandboxMemoryError,
+    SandboxNotSupportedError,
+    SandboxSyntaxError,
+    SandboxTimeoutError,
+    SandboxTypeCheckError,
+)
 from backyard.types import (
     InstallResult,
     SandboxExecution,
@@ -81,23 +88,40 @@ def _resolve_param(explicit: _T | None, env_default: _T) -> _T:
     return env_default if explicit is None else explicit
 
 
-# Modules confirmed to be importable inside pydantic-monty 0.0.21.
+# Modules confirmed to be importable inside pydantic-monty 1.7.0.
 # Only third-party packages or unsupported features require the container.
-# Added `collections` (deque, Counter, defaultdict, namedtuple) and
-# `itertools` (count, repeat, chain, islice, etc.) in v0.0.20.
 MONTY_SUPPORTED_MODULES = {
+    "annotationlib",
     "asyncio",
+    "base64",
+    "binascii",
+    "bisect",
     "collections",
+    "colorsys",
+    "copy",
+    "csv",
     "dataclasses",
     "datetime",
+    "decimal",
+    "fnmatch",
+    "functools",
+    "hashlib",
     "itertools",
     "json",
+    "keyword",
     "math",
     "os",
     "pathlib",
+    "posixpath",
+    "random",
     "re",
+    "stat",
+    "statistics",
     "sys",
+    "time",
+    "tomllib",
     "typing",
+    "unicodedata",
 }
 
 
@@ -258,6 +282,11 @@ class Sandbox:
             self.container = None
 
         self.history: list[SandboxExecution] = []
+        # Internal replay log: every execution that began running, including
+        # cells that raised an ordinary Python error after mutating state.
+        # `history` stays successful-only for callers; replay uses this log
+        # so a converted session reproduces partial mutations faithfully.
+        self._replay_log: list[SandboxExecution] = []
         self._monty_needs_replay: bool = False
 
     def __repr__(self) -> str:
@@ -407,6 +436,7 @@ class Sandbox:
     def clear(self) -> None:
         """Reset execution state and history for both sandboxes."""
         self.history.clear()
+        self._replay_log.clear()
         self._active_type = None
         self._monty_needs_replay = False
         if self.monty:
@@ -417,6 +447,7 @@ class Sandbox:
     def reset_session(self) -> None:
         """Lightweight reset that clears history/type/session but preserves the running container."""
         self.history.clear()
+        self._replay_log.clear()
         self._active_type = None
         self._monty_needs_replay = False
         if self.monty:
@@ -455,10 +486,125 @@ class Sandbox:
 
     def _has_file_changes(self) -> bool:
         """Check whether any file changes exist in the current session."""
+        entries = self._replay_log or self.history
         return any(
-            e.file_changes is not None and e.file_changes.has_changes
-            for e in self.history
+            e.file_changes is not None and e.file_changes.has_changes for e in entries
         )
+
+    @staticmethod
+    def _is_replayable(res: SandboxExecution) -> bool:
+        """Return True when an execution began running and may be replayed.
+
+        Cells that never executed (syntax/type-check/conversion failures) and
+        cells stopped by a resource limit (whose sandbox heap is untrustworthy
+        and whose session is discarded) are excluded. Ordinary runtime errors
+        are included: assignments made before the exception persist in a REPL
+        session, so omitting the cell would diverge the replayed state.
+        """
+        if res.inputs is None or not res.is_valid_python:
+            return False
+        if res.timed_out or res.memory_limit_hit:
+            return False
+        excluded = (
+            SandboxTimeoutError,
+            SandboxMemoryError,
+            SandboxSyntaxError,
+            SandboxTypeCheckError,
+            SandboxConversionError,
+            SandboxNotSupportedError,
+        )
+        return not any(isinstance(e, excluded) for e in res.errors or [])
+
+    def _record_execution(self, res: SandboxExecution) -> None:
+        """Record an execution in the public history and the replay log.
+
+        Args:
+            res: The execution result to record.
+        """
+        if res.success:
+            self.history.append(res)
+        if self._is_replayable(res):
+            self._replay_log.append(res)
+
+    @staticmethod
+    def _contains_host_wrapper(value: Any, _seen: set[int] | None = None) -> bool:
+        """Return True when a value graph contains a Monty host-object wrapper.
+
+        Args:
+            value: The value to inspect.
+            _seen: Object identities already visited, for cycle safety.
+
+        Returns:
+            Whether a `ClassInstance` or `ClassType` was found.
+        """
+        from pydantic_monty import ClassInstance, ClassType
+
+        if _seen is None:
+            _seen = set()
+        if id(value) in _seen:
+            return False
+        _seen.add(id(value))
+        if isinstance(value, (ClassInstance, ClassType)):
+            return True
+        if isinstance(value, dict):
+            return any(
+                Sandbox._contains_host_wrapper(k, _seen)
+                or Sandbox._contains_host_wrapper(v, _seen)
+                for k, v in value.items()
+            )
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return any(Sandbox._contains_host_wrapper(v, _seen) for v in value)
+        # A wrapper stored as an attribute of a user object (e.g. a dataclass
+        # holding a wrapped field) must also block conversion.
+        fields = getattr(value, "__dict__", None)
+        if isinstance(fields, dict):
+            return any(
+                Sandbox._contains_host_wrapper(v, _seen) for v in fields.values()
+            )
+        return False
+
+    def _auto_conversion_block_reason(self) -> str | None:
+        """Explain why auto-conversion to the container would be unsafe.
+
+        Replaying prior cells on the container re-executes them. That is
+        unsafe when a prior cell changed host files, called host functions,
+        or received explicit Monty host-object wrappers, none of which a
+        container replay can reproduce faithfully.
+
+        Returns:
+            A human-readable reason, or `None` when conversion is safe.
+        """
+        if self._has_file_changes():
+            return "the current session has file changes"
+        for entry in self._replay_log:
+            inp = entry.inputs
+            if inp is None:
+                continue
+            if inp.external_functions:
+                return "prior code used external_functions"
+            if inp.inputs and self._contains_host_wrapper(inp.inputs):
+                return "prior code received wrapped host objects"
+        return None
+
+    def _ensure_container_conversion_safe(self, force: bool) -> None:
+        """Raise `SandboxNotSupportedError` when explicit conversion would replay unsafely.
+
+        Args:
+            force: When True, the caller accepts the unsafe replay and no
+                error is raised.
+
+        Raises:
+            SandboxNotSupportedError: If replay would be unsafe and `force`
+                is False.
+        """
+        block_reason = self._auto_conversion_block_reason()
+        if block_reason is not None and not force:
+            raise SandboxNotSupportedError(
+                "Refusing to convert to the container-backed sandbox because "
+                f"{block_reason} that cannot be safely replayed. "
+                "Pass `force=True` to convert anyway, or start a fresh "
+                "session with `sandbox.clear()`."
+            )
 
     def _convert_to_container(self) -> None:
         """Convert the current session to a container sandbox, replaying history."""
@@ -495,11 +641,15 @@ class Sandbox:
             target: Target backend — `SandboxType.MONTY`,
                 `SandboxType.CONTAINER`, or `SandboxType.AUTO`.
             force: If True and converting to Monty, clears incompatible
-                history automatically instead of raising an error.
+                history automatically instead of raising an error. If True
+                when converting to the container, replays the session even
+                when replay would be unsafe (see `run`).
 
         Raises:
             SandboxNotSupportedError: If converting to Monty and history
-                contains code incompatible with Monty (unless `force=True`).
+                contains code incompatible with Monty (unless `force=True`),
+                or if converting to the container and replay would be unsafe
+                (unless `force=True`).
         """
         if isinstance(target, str):
             target = SandboxType(target)
@@ -508,6 +658,7 @@ class Sandbox:
             return
 
         if target == SandboxType.CONTAINER:
+            self._ensure_container_conversion_safe(force)
             self._convert_to_container()
             self._sandbox_type = SandboxType.CONTAINER
         elif target == SandboxType.MONTY:
@@ -529,6 +680,7 @@ class Sandbox:
             return
 
         if target == SandboxType.CONTAINER:
+            self._ensure_container_conversion_safe(force)
             await self._convert_to_container_async()
             self._sandbox_type = SandboxType.CONTAINER
         elif target == SandboxType.MONTY:
@@ -582,7 +734,7 @@ class Sandbox:
             A reason string if incompatible, or `None` if all entries
             are compatible with Monty.
         """
-        for entry in self.history:
+        for entry in self._replay_log or self.history:
             if entry.inputs and entry.inputs.code:
                 compat = self._can_run_in_monty(entry.inputs.code)
                 if not compat.is_compatible:
@@ -616,7 +768,7 @@ class Sandbox:
             self.container.close()
             self.container = None
         self._active_type = SandboxType.MONTY
-        if self.history:
+        if self._replay_log or self.history:
             self.history = run_sync(
                 self._replay_history(self.monty.run_async, log_label="Monty")
             )
@@ -640,7 +792,7 @@ class Sandbox:
             await self.container.close_async()
             self.container = None
         self._active_type = SandboxType.MONTY
-        if self.history:
+        if self._replay_log or self.history:
             self.history = await self._replay_history(
                 self.monty.run_async, log_label="Monty"
             )
@@ -681,24 +833,23 @@ class Sandbox:
             log_label: Label for log messages (e.g. `"Container"`).
 
         Returns:
-            New list of `SandboxExecution` results from replay.
+            The successful results from replay (also stored in `history`).
         """
-        if not self.history:
+        entries = list(self._replay_log or self.history)
+        if not entries:
             return []
 
-        total_estimated = sum(
-            e.duration_sec for e in self.history if e.inputs is not None
-        )
+        total_estimated = sum(e.duration_sec for e in entries if e.inputs is not None)
         if total_estimated > _REPLAY_TIME_WARN_THRESHOLD_SEC:
             logger.warning(
-                f"Replaying {len(self.history)} code blocks in {log_label} "
+                f"Replaying {len(entries)} code blocks in {log_label} "
                 f"may take ~{total_estimated:.1f}s "
                 f"(estimated from prior execution times)"
             )
 
-        total = len(self.history)
+        total = len(entries)
         new_history: list[SandboxExecution] = []
-        for i, exec_result in enumerate(self.history):
+        for i, exec_result in enumerate(entries):
             inp = exec_result.inputs
             callback = self.progress_callback
 
@@ -731,7 +882,10 @@ class Sandbox:
         if self.progress_callback:
             self.progress_callback(total, total, None, ReplayPhase.COMPLETE)
 
-        return new_history
+        # The replayed executions become the new replay log; the public
+        # history remains successful-only.
+        self._replay_log = [r for r in new_history if self._is_replayable(r)]
+        return [r for r in new_history if r.success]
 
     # ── Read-only mode control ──────────────────────────────────────────────
 
@@ -807,7 +961,7 @@ class Sandbox:
         we close the current session, check out a new one from the pool,
         and replay all prior code blocks to restore session state.
         """
-        if not self._monty_needs_replay or not self.history:
+        if not self._monty_needs_replay or not (self._replay_log or self.history):
             return
         assert self.monty is not None
         logger.info("Replaying history in Monty to restore state after limit change...")
@@ -819,7 +973,7 @@ class Sandbox:
 
     async def _replay_monty_history_async(self) -> None:
         """Async version of `_replay_monty_history`."""
-        if not self._monty_needs_replay or not self.history:
+        if not self._monty_needs_replay or not (self._replay_log or self.history):
             return
         assert self.monty is not None
         logger.info("Replaying history in Monty to restore state after limit change...")
@@ -899,8 +1053,7 @@ class Sandbox:
                 ast_tree=ast_tree,
                 **kwargs,
             )
-        if res.success:
-            self.history.append(res)
+        self._record_execution(res)
         return res
 
     async def _run_on_active_backend_async(
@@ -931,8 +1084,7 @@ class Sandbox:
                 ast_tree=ast_tree,
                 **kwargs,
             )
-        if res.success:
-            self.history.append(res)
+        self._record_execution(res)
         return res
 
     # ── Sync execution ───────────────────────────────────────────────────────
@@ -977,10 +1129,11 @@ class Sandbox:
             target_type == SandboxType.CONTAINER
             and self._active_type != SandboxType.CONTAINER
         ):
-            if self._sandbox_type == SandboxType.AUTO and self._has_file_changes():
+            block_reason = self._auto_conversion_block_reason()
+            if self._sandbox_type == SandboxType.AUTO and block_reason is not None:
                 raise SandboxNotSupportedError(
-                    "This code requires the container-backed sandbox, but the current session "
-                    "has file changes that cannot be safely replayed. "
+                    "This code requires the container-backed sandbox, but "
+                    f"{block_reason} that cannot be safely replayed. "
                     "Start a fresh session with `sandbox.clear()` or use "
                     '`Sandbox(sandbox_type="container")` from the start.'
                 )
@@ -1033,10 +1186,11 @@ class Sandbox:
             target_type == SandboxType.CONTAINER
             and self._active_type != SandboxType.CONTAINER
         ):
-            if self._sandbox_type == SandboxType.AUTO and self._has_file_changes():
+            block_reason = self._auto_conversion_block_reason()
+            if self._sandbox_type == SandboxType.AUTO and block_reason is not None:
                 raise SandboxNotSupportedError(
-                    "This code requires the container-backed sandbox, but the current session "
-                    "has file changes that cannot be safely replayed. "
+                    "This code requires the container-backed sandbox, but "
+                    f"{block_reason} that cannot be safely replayed. "
                     "Start a fresh session with `await sandbox.clear()` or use "
                     '`Sandbox(sandbox_type="container")` from the start.'
                 )
@@ -1089,24 +1243,36 @@ class Sandbox:
                         ast_tree=tree,
                     )
 
-            if isinstance(node, (ast.Match, ast.Delete)):
-                feature = "Match" if isinstance(node, ast.Match) else "Delete"
+            feature_label: str | None = None
+            if isinstance(node, ast.Delete):
+                feature_label = "Delete"
+            elif isinstance(node, ast.AsyncWith):
+                feature_label = "async with"
+            elif isinstance(node, ast.AsyncFor):
+                feature_label = "async for"
+            elif isinstance(node, (ast.Yield, ast.YieldFrom)):
+                feature_label = "yield"
+            elif isinstance(node, ast.TryStar):
+                feature_label = "exception groups (try*/except*)"
+            elif isinstance(node, ast.TypeAlias):
+                feature_label = "type aliases"
 
+            if feature_label is not None:
                 return MontyCompatibility(
                     is_compatible=False,
-                    reason=f"Unsupported feature: {feature} declaration",
+                    reason=f"Unsupported feature: {feature_label} declaration",
                     ast_tree=tree,
                 )
 
             if isinstance(node, ast.ClassDef):
-                # Monty now supports simple class definitions (v0.0.19+),
-                # class decorators (v0.0.19), function decorators (v0.0.20),
-                # and native `@dataclass` (v0.0.20). Only inheritance /
-                # metaclasses and method decorators remain unsupported.
-                if node.bases or node.keywords:
+                # Monty supports class definitions, class inheritance from
+                # sandbox classes (including `object`), class/function
+                # decorators, and native `@dataclass`. Explicit metaclasses
+                # and method decorators remain unsupported.
+                if any(kw.arg == "metaclass" for kw in node.keywords):
                     return MontyCompatibility(
                         is_compatible=False,
-                        reason="Unsupported feature: Class inheritance",
+                        reason="Unsupported feature: Metaclass declaration",
                         ast_tree=tree,
                     )
                 # Method decorators (@classmethod, @staticmethod, @property)

@@ -1,16 +1,17 @@
 [project]
 name = "backyard"
-version = "0.3.0"
+version = "0.4.0"
 description = "Fast Python sandboxes for AI agents."
 readme = "README.md"
 authors = [{ name = "Ryan Parker" }]
 requires-python = ">=3.13"
 dependencies = [
     # Minimal Python interpreter for sandboxes, written in Rust.
-    # Lower bound because the API changed significantly in v0.0.20 (new
-    # `collections`/`itertools` modules, native `@dataclass`/`deque`/class
-    # support, and the `pydantic-monty` -> client+runtime split).
-    "pydantic-monty>=0.0.21",
+    # v1.x stabilized the client/runtime split, removed the old
+    # `dataclass_registry` checkout argument in favour of explicit
+    # `ClassInstance`/`ClassType` wrappers, and enforces feed-level time
+    # limits inside the sandbox via `max_feed_duration_secs`.
+    "pydantic-monty>=1.7.0,<2",
 ]
 
 [project.urls]

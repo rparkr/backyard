@@ -84,7 +84,6 @@ All parameters can be set via `BACKYARD_*` environment variables, which take eff
 | `dependencies` | Container | PyPI packages to install |
 | `type_check` | Monty | Enable type checking |
 | `type_check_stubs` | Monty | Type stub source |
-| `dataclass_registry` | Monty | Dataclass types for type checker |
 
 ---
 
@@ -122,8 +121,35 @@ class MontySandbox:
 | `external_functions` | `dict[str, Callable]` | Callable injection |
 | `type_check` | `bool` | Enable type checking |
 | `type_check_stubs` | `str` | Type stub source |
-| `dataclass_registry` | `list[type]` | Dataclass types for type checker |
 | `inputs` | `dict[str, Any]` | Named variables (also via `**kwargs`) |
+
+### Host objects (Monty)
+
+Plain host objects — dataclass or Pydantic model instances, including ones
+nested inside lists, dicts, or other dataclasses — do not cross into Monty
+implicitly; they fail with `SandboxConversionError`. Wrap them explicitly
+(re-exported from `backyard`):
+
+```python
+from dataclasses import dataclass
+from backyard import ClassInstance, ClassType, MontySandbox
+
+@dataclass
+class Point:
+    x: int
+    y: int
+
+sb = MontySandbox()
+sb.run("p.x + p.y", p=ClassInstance(Point(3, 4), eager_attrs="all"))
+```
+
+`ClassInstance(obj, eager_attrs=..., lazy_attrs=..., allowed_methods=...)`
+chooses which attributes and methods sandbox code may touch; prefer explicit
+name sets over `"all"`. `ClassType(cls, init=..., ...)` exposes a class itself.
+Method results and nested dataclass fields are **not** auto-wrapped: subclass
+`ClassInstance` and override `convert_value` to wrap nested values (guard
+against cycles), or deliberately coerce objects to plain dicts before passing
+them in. See the usage guide for the full data contract.
 
 ---
 
@@ -241,7 +267,6 @@ class SandboxInput:
     inputs: dict[str, Any] | None = None  # Monty
     type_check: bool = False  # Monty
     type_check_stubs: str | None = None  # Monty
-    dataclass_registry: list[type[Any]] | None = None  # Monty
     max_duration_sec: float | None = None  # Per-call override
     max_memory_mb: int | None = None  # Per-call override
 ```
@@ -335,6 +360,8 @@ from backyard.errors import (
     SandboxTimeoutError,
     SandboxMemoryError,
     SandboxSyntaxError,
+    SandboxTypeCheckError,
+    SandboxConversionError,
     SandboxRuntimeError,
     SandboxNotSupportedError,
     SandboxPermissionError,
@@ -346,6 +373,8 @@ class SandboxError(Exception):
 class SandboxTimeoutError(SandboxError): ...      # Exit code 124
 class SandboxMemoryError(SandboxError): ...        # Exit code 137
 class SandboxSyntaxError(SandboxError): ...
+class SandboxTypeCheckError(SandboxError): ...     # Monty type checking rejected code
+class SandboxConversionError(SandboxError): ...    # Host value cannot cross into Monty
 class SandboxRuntimeError(SandboxError): ...
 class SandboxNotSupportedError(SandboxError): ...  # Monty incompatibility
 class SandboxPermissionError(SandboxError): ...    # Read-only violation
