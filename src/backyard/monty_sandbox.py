@@ -634,12 +634,15 @@ class MontySandbox:
             if output_type != "stdout" or not s.strip():
                 return
             # Bound host-side memory: untrusted code can print far more than
-            # its sandbox heap allows. Excess chunks are dropped (the same
-            # 10 MiB budget Monty's collectors and the container relay use).
-            if captured_chars >= _MAX_CAPTURED_STDOUT_CHARS:
+            # its sandbox heap allows. Truncate at the cap (the same 10 MiB
+            # budget Monty's collectors and the container relay use) instead
+            # of dropping whole chunks, so one huge chunk cannot overshoot.
+            remaining = _MAX_CAPTURED_STDOUT_CHARS - captured_chars
+            if remaining <= 0:
                 return
-            captured_chars += len(s)
-            print_statements.append(s.rstrip("\n"))
+            text = s if len(s) <= remaining else s[:remaining]
+            captured_chars += len(text)
+            print_statements.append(text.rstrip("\n"))
 
         return (
             start_time,

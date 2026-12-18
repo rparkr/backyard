@@ -148,6 +148,41 @@ class TestSandbox:
         finally:
             sandbox.close()
 
+    def test_auto_conversion_blocked_after_wrapped_input(self):
+        """A wrapper nested inside a dataclass field also blocks conversion."""
+        from dataclasses import dataclass, is_dataclass
+
+        from backyard import ClassInstance
+
+        class RecursiveWrapper(ClassInstance):
+            """Wrap nested dataclass fields recursively."""
+
+            def convert_value(self, name, value):
+                """Wrap nested dataclass instances, leaving plain data untouched."""
+                if is_dataclass(value) and not isinstance(value, type):
+                    return RecursiveWrapper(value, eager_attrs="all")
+                return value
+
+        @dataclass
+        class Holder:
+            point: object = None
+
+        @dataclass
+        class Point:
+            x: int = 1
+
+        sandbox = Sandbox()
+        try:
+            sandbox.run(
+                "h.point.x",
+                h=RecursiveWrapper(Holder(point=Point()), eager_attrs="all"),
+            )
+            with pytest.raises(SandboxNotSupportedError):
+                sandbox.run("unused = 1\ndel unused")
+            assert sandbox.active_sandbox_type == SandboxType.MONTY
+        finally:
+            sandbox.close()
+
     def test_sandbox_type_container_constructor(self):
         """Test that sandbox_type='container' starts in container immediately."""
         sandbox = Sandbox(sandbox_type=SandboxType.CONTAINER)
@@ -423,3 +458,78 @@ class TestSandbox:
         sandbox.update_resource_limits(memory_mb=512, cpus=2.0)
         assert sandbox.max_memory_mb == 512
         assert sandbox.max_cpus == 2.0
+
+
+def test_auto_conversion_blocked_after_recursive_wrapper():
+    """A subclassed `ClassInstance` nested in a dataclass also blocks conversion."""
+    from dataclasses import dataclass
+
+    from backyard import ClassInstance, SandboxConversionError
+
+    class RecursiveWrapper(ClassInstance):
+        """Wrap nested dataclass fields recursively (the documented pattern)."""
+
+        def convert_value(self, name, value):
+            """Wrap nested dataclass instances, leaving plain data untouched."""
+            from dataclasses import is_dataclass
+
+            if is_dataclass(value) and not isinstance(value, type):
+                return RecursiveWrapper(value, eager_attrs="all")
+            return value
+
+    @dataclass
+    class Point:
+        x: int = 1
+
+    @dataclass
+    class Line:
+        a: object = None
+
+    sandbox = Sandbox()
+    try:
+        wrapped = RecursiveWrapper(Line(a=Point()), eager_attrs="all")
+        result = sandbox.run("l.a.x", l=wrapped)
+        assert result.success is True
+        assert result.result == 1
+        with pytest.raises(SandboxNotSupportedError):
+            sandbox.run("unused = 1\ndel unused")
+        assert sandbox.active_sandbox_type == SandboxType.MONTY
+        # An unwrapped nested dataclass fails feed conversion instead.
+        failure = sandbox.run("l.a.x", l=Line(a=Point()))
+        assert failure.failed is True
+        assert isinstance(failure.errors[0], SandboxConversionError)
+    finally:
+        sandbox.close()
+
+
+def test_explicit_convert_to_container_blocked_without_force():
+    """`convert(CONTAINER)` refuses unsafe replay unless `force=True`."""
+    sandbox = Sandbox()
+    try:
+        sandbox.run("x = 1", external_functions={"noop": lambda: 1})
+        # The cell above ran without calling the function but was registered
+        # with external_functions, so replay remains unsafe by policy.
+        with pytest.raises(SandboxNotSupportedError):
+            sandbox.convert(SandboxType.CONTAINER)
+        sandbox.convert(SandboxType.CONTAINER, force=True)
+        assert sandbox.active_sandbox_type == SandboxType.CONTAINER
+    finally:
+        sandbox.close()
+
+
+def test_monty_stdout_truncated_at_cap():
+    """One huge print chunk is truncated at the capture cap, not overshot."""
+    import backyard.monty_sandbox as ms
+
+    original = ms._MAX_CAPTURED_STDOUT_CHARS
+    ms._MAX_CAPTURED_STDOUT_CHARS = 16
+    try:
+        sandbox = Sandbox()
+        try:
+            result = sandbox.run("print('x' * 1000)")
+            assert result.success is True
+            assert len(result.stdout) <= 16
+        finally:
+            sandbox.close()
+    finally:
+        ms._MAX_CAPTURED_STDOUT_CHARS = original

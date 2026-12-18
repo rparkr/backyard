@@ -547,9 +547,20 @@ class Sandbox:
         if isinstance(value, (ClassInstance, ClassType)):
             return True
         if isinstance(value, dict):
-            return any(Sandbox._contains_host_wrapper(v, _seen) for v in value.values())
+            return any(
+                Sandbox._contains_host_wrapper(k, _seen)
+                or Sandbox._contains_host_wrapper(v, _seen)
+                for k, v in value.items()
+            )
         if isinstance(value, (list, tuple, set, frozenset)):
             return any(Sandbox._contains_host_wrapper(v, _seen) for v in value)
+        # A wrapper stored as an attribute of a user object (e.g. a dataclass
+        # holding a wrapped field) must also block conversion.
+        fields = getattr(value, "__dict__", None)
+        if isinstance(fields, dict):
+            return any(
+                Sandbox._contains_host_wrapper(v, _seen) for v in fields.values()
+            )
         return False
 
     def _auto_conversion_block_reason(self) -> str | None:
@@ -574,6 +585,26 @@ class Sandbox:
             if inp.inputs and self._contains_host_wrapper(inp.inputs):
                 return "prior code received wrapped host objects"
         return None
+
+    def _ensure_container_conversion_safe(self, force: bool) -> None:
+        """Raise `SandboxNotSupportedError` when explicit conversion would replay unsafely.
+
+        Args:
+            force: When True, the caller accepts the unsafe replay and no
+                error is raised.
+
+        Raises:
+            SandboxNotSupportedError: If replay would be unsafe and `force`
+                is False.
+        """
+        block_reason = self._auto_conversion_block_reason()
+        if block_reason is not None and not force:
+            raise SandboxNotSupportedError(
+                "Refusing to convert to the container-backed sandbox because "
+                f"{block_reason} that cannot be safely replayed. "
+                "Pass `force=True` to convert anyway, or start a fresh "
+                "session with `sandbox.clear()`."
+            )
 
     def _convert_to_container(self) -> None:
         """Convert the current session to a container sandbox, replaying history."""
@@ -610,11 +641,15 @@ class Sandbox:
             target: Target backend — `SandboxType.MONTY`,
                 `SandboxType.CONTAINER`, or `SandboxType.AUTO`.
             force: If True and converting to Monty, clears incompatible
-                history automatically instead of raising an error.
+                history automatically instead of raising an error. If True
+                when converting to the container, replays the session even
+                when replay would be unsafe (see `run`).
 
         Raises:
             SandboxNotSupportedError: If converting to Monty and history
-                contains code incompatible with Monty (unless `force=True`).
+                contains code incompatible with Monty (unless `force=True`),
+                or if converting to the container and replay would be unsafe
+                (unless `force=True`).
         """
         if isinstance(target, str):
             target = SandboxType(target)
@@ -623,6 +658,7 @@ class Sandbox:
             return
 
         if target == SandboxType.CONTAINER:
+            self._ensure_container_conversion_safe(force)
             self._convert_to_container()
             self._sandbox_type = SandboxType.CONTAINER
         elif target == SandboxType.MONTY:
@@ -644,6 +680,7 @@ class Sandbox:
             return
 
         if target == SandboxType.CONTAINER:
+            self._ensure_container_conversion_safe(force)
             await self._convert_to_container_async()
             self._sandbox_type = SandboxType.CONTAINER
         elif target == SandboxType.MONTY:

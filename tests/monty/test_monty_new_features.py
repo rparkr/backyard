@@ -1,7 +1,7 @@
-"""Tests for Monty v0.0.20 new features.
+"""Tests for Monty new features.
 
 Covers:
-  - Class definitions (simple, with methods, inheritance rejection)
+  - Class definitions (simple, with methods, inheritance)
   - Class/function decorators
   - Native @dataclass (bare decorator, equality, repr)
   - collections (deque, Counter, defaultdict, namedtuple)
